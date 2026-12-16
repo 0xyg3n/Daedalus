@@ -20,6 +20,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(any(windows, test))]
+mod reopen;
+#[cfg(windows)]
+pub(crate) fn reopen_windows() -> Result<usize> {
+    reopen::startup()
+}
 type Result<T> = std::result::Result<T, String>;
 const MAX_REQUEST: u64 = 128 * 1024;
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
@@ -311,11 +317,18 @@ fn rpc_budgeted(
     request["nonce"] = Value::String(nonce.clone());
     request["generation"] = Value::String(generation.into());
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-    let stream = TcpStream::connect_timeout(
-        &address,
-        DeadlineStream::left(deadline).map_err(|e| e.to_string())?,
-    )
-    .map_err(|_| "Native terminal is unavailable")?;
+    let connect_budget = DeadlineStream::left(deadline).map_err(|e| e.to_string())?;
+    // Windows retries refused loopback connections. Stale registry entries must
+    // not consume a full RPC slot each before live ConPTY daemons are checked.
+    // Only discovery connects are shortened, never authentication or input.
+    #[cfg(windows)]
+    let connect_budget = if budget.is_some() {
+        connect_budget.min(Duration::from_millis(40))
+    } else {
+        connect_budget
+    };
+    let stream = TcpStream::connect_timeout(&address, connect_budget)
+        .map_err(|_| "Native terminal is unavailable")?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
     let mut stream = DeadlineStream { stream, deadline };
     serde_json::to_writer(&mut stream, &json!({"nonce":nonce})).map_err(|e| e.to_string())?;
@@ -473,10 +486,11 @@ pub fn start(mut options: StartOptions) -> Result<SessionInfo> {
 pub fn default_shell() -> String {
     #[cfg(unix)]
     {
-        std::env::var("SHELL")
-            .ok()
-            .filter(|s| Path::new(s).is_absolute())
-            .unwrap_or_else(|| "/bin/sh".into())
+        if Path::new("/bin/bash").is_file() {
+            "/bin/bash".into()
+        } else {
+            "/bin/sh".into()
+        }
     }
     #[cfg(windows)]
     {
@@ -1032,6 +1046,12 @@ fn serve(root: &Path, id: &str) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let descriptor = root.join(format!("{id}.json"));
+    #[cfg(windows)]
+    let mut recovery = Some(reopen::Lease::begin(
+        root,
+        id,
+        &reopen::Pane::from_info(&state.info),
+    )?);
     let _descriptor_cleanup = RemoveFile(descriptor.clone());
     save(
         &descriptor,
@@ -1049,6 +1069,12 @@ fn serve(root: &Path, id: &str) -> Result<()> {
         if ended_at.is_none()
             && let Some(status) = child.0.try_wait().map_err(|e| e.to_string())?
         {
+            #[cfg(windows)]
+            if status.exit_code() != 0xc000013a
+                && let Some(lease) = recovery.take()
+            {
+                lease.finish();
+            }
             state.info.exited = Some(status.exit_code());
             ended_at = Some(Instant::now());
         }
@@ -1129,6 +1155,18 @@ fn serve(root: &Path, id: &str) -> Result<()> {
                         .and_then(|_| child.0.wait())
                         .map(|_| Value::Null)
                         .map_err(|_| "Terminal close could not be confirmed".into());
+                }
+                #[cfg(windows)]
+                if result.is_ok() {
+                    if close {
+                        if let Some(lease) = recovery.take() {
+                            lease.finish();
+                        }
+                    } else if matches!(request["op"].as_str(), Some("rename" | "resize"))
+                        && let Some(lease) = &recovery
+                    {
+                        let _ = lease.update(&reopen::Pane::from_info(&state.info));
+                    }
                 }
                 let mut response = match result {
                     Ok(value) => json!({"result":value}),
@@ -1607,7 +1645,19 @@ pub fn cli(args: &[String]) -> Result<()> {
                         })
                         .transpose()?
                         .unwrap_or(0);
-                    emit(&json!(capture_at(id, generation, rows)?))
+                    let identity = crate::core::identity::TerminalId {
+                        backend: crate::core::identity::Backend::Native,
+                        endpoint: id.into(),
+                        pane: id.into(),
+                        generation: generation.into(),
+                    };
+                    identity.validate()?;
+                    let read = super::pane_access::Read::begin(&identity, false)?;
+                    let capture = capture_at(id, generation, rows)?;
+                    if let Some(read) = read {
+                        read.record("read")?
+                    }
+                    emit(&json!(capture))
                 }
                 "input" => {
                     if flag(args, "--text").is_some() && flag(args, "--base64").is_some() {

@@ -455,10 +455,10 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
         (
             "terminal.shell-below",
             "New shell here",
-            "Create a shell beside the captured pane in this branch.",
+            "Create a shell beside this pane or in the configured workspace.",
             "",
             "New pane",
-            live,
+            live || ui.snapshot.terminals == 0,
         ),
         (
             "terminal.new",
@@ -466,7 +466,7 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
             "Choose an installed tool and review the new pane before launch.",
             "",
             "New pane",
-            live,
+            live || ui.snapshot.terminals == 0,
         ),
         (
             "project.new",
@@ -986,6 +986,12 @@ fn activate(ui: &mut Ui) -> Step {
         .into();
         ui.status_error = true;
         return Step::Continue;
+    }
+    if menu.anchor.is_empty()
+        && ui.snapshot.terminals == 0
+        && matches!(id.as_str(), "terminal.new" | "terminal.shell-below")
+    {
+        return crate::quick_action(ui, &id);
     }
     match id.as_str() {
         "workspace.orchestrate" | "project.review" => {

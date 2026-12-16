@@ -378,6 +378,11 @@ pub fn assemble(
         message
     };
     let mut frame = json!({"version":protocol::VERSION,"kind":"state","tree":[],"sections":projected.sections,"overview":projected.overview,"instance":context.config_dir.file_name().and_then(|s|s.to_str()).unwrap_or("instance"),"release":env!("CARGO_PKG_VERSION"),"demo":context.demo,"freshness":projected.freshness,"observed_at":context.last_success.unwrap_or(0.0),"terminals":identities.len(),"views":views,"routes":routes,"checkpoints":checkpoints,"warnings":warnings,"message":message,"page":page,"focus":"","terminal_actions":terminal_actions,"workspace":workspace_state(&topology,context.layouts,restore_view,context.refresh_error)});
+    if !context.demo
+        && let Ok(Some(badge)) = super::pane_access::badge()
+    {
+        frame["pane_access_badge"] = json!(badge);
+    }
     if !topology.observation_warnings.is_empty() {
         frame["observation_warnings"] = json!(topology.observation_warnings);
         let original = frame["message"].as_str().unwrap_or("");
@@ -729,13 +734,17 @@ impl<S: Source> Backend<S> {
             now: self.observations.now,
             telegram_token_saved: self.observations.telegram_token_saved,
         };
+        let can_restore = self.last_success.is_some()
+            && !self.refresh_error
+            && self.observations.health["layouts_available"] != false
+            && !self.native_discovery_incomplete();
         let frame = assemble(
             &context,
             &self.tree_context(),
             self.page,
             &self.message,
             !self.catalog_sent,
-            self.restore_pending,
+            self.restore_pending && can_restore,
         )?;
         if let Some(health) = self.observations.health.as_object_mut() {
             if frame["observation_warnings"].is_array() {
@@ -769,7 +778,9 @@ impl<S: Source> Backend<S> {
             }
         }
         self.catalog_sent = true;
-        self.restore_pending = false;
+        if can_restore {
+            self.restore_pending = false;
+        }
         Ok(frame)
     }
     pub fn refresh(&mut self) -> Result<Value> {
@@ -793,8 +804,27 @@ impl<S: Source> Backend<S> {
         }
         self.state()
     }
+    fn native_discovery_incomplete(&self) -> bool {
+        self.observations.snapshot["errors"]
+            .as_array()
+            .is_some_and(|errors| {
+                errors.iter().any(|entry| {
+                    entry["backend"] == "native"
+                        && entry["error"].as_str().is_some_and(|e| {
+                            e.contains("timed out")
+                                || e.contains("deadline")
+                                || e.contains("respond in time")
+                        })
+                })
+            })
+    }
     fn observe_view(&mut self, value: &Value, force_save: bool) -> Result<()> {
-        if value.is_null() {
+        // An empty startup frame is not an edit to the saved workspace.
+        if value.is_null()
+            || self.last_success.is_none()
+            || self.refresh_error
+            || self.native_discovery_incomplete()
+        {
             return Ok(());
         }
         let object = value.as_object().ok_or("Invalid view request")?;
@@ -3064,6 +3094,10 @@ pub fn run(reader: &mut impl BufRead, writer: &mut impl Write, config_dir: &Path
         &layouts::read_private(&config_dir.join("control.json"))?
             .ok_or("Configuration missing; run config init or import")?,
     )?;
+    #[cfg(windows)]
+    if config.discovery.native_enabled() && super::native_terminal::reopen_windows().is_err() {
+        eprintln!("Windows pane recovery unavailable");
+    }
     let source = NativeSource {
         directory: config_dir.into(),
         terminals: Terminals::default(),
@@ -3143,6 +3177,33 @@ mod tests {
             },
         )
         .unwrap()
+    }
+    #[test]
+    fn startup_retries_saved_workspace_after_failed_and_partial_inventory() {
+        let mut b = backend();
+        let baseline = json!({"tab":"b".repeat(64)});
+        b.source
+            .observation
+            .layouts
+            .current
+            .preferences
+            .insert("map_native".into(), baseline.clone());
+        b.source.fail = true;
+        b.refresh().unwrap();
+        let empty = json!({"mode":"map","selected":"","map":[]});
+        b.observe_view(&empty, true).unwrap();
+        b.source.fail = false;
+        b.source.observation.snapshot["errors"] = json!([{"backend":"native","error":"Native terminal discovery timed out; refresh to retry"}]);
+        b.refresh().unwrap();
+        b.observe_view(&empty, true).unwrap();
+        assert_eq!(b.source.saves, 0);
+        assert!(b.restore_pending);
+        b.source.observation.snapshot["errors"] = json!([]);
+        assert_eq!(
+            b.refresh().unwrap()["workspace"]["apply"]["map_native"],
+            baseline
+        );
+        assert!(!b.restore_pending);
     }
     #[test]
     fn native_map_baselines_are_persisted_and_restored_without_becoming_terminal_identity() {

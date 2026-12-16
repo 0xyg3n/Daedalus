@@ -131,11 +131,15 @@ impl Terminals {
     fn capture_formatted(&self, saved: &Value, lines: usize, ansi: bool) -> Result<String> {
         let actual = self.verify(saved)?;
         let id = identity(&actual)?;
+        let read = crate::app::pane_access::Read::begin(&id, ansi)?;
         let lines = lines.clamp(1, 500).to_string();
         let start = format!("-{lines}");
         let (binary, mut args) = match id.backend {
             Backend::Native => {
                 let capture = crate::app::native_terminal::capture(&id.endpoint, &id.generation)?;
+                if let Some(read) = read {
+                    read.record("read")?;
+                }
                 return Ok(if ansi { capture.ansi } else { capture.text });
             }
             Backend::Tmux => (
@@ -175,6 +179,9 @@ impl Terminals {
         }
         let text = self.query(binary, &args)?;
         self.verify(saved)?;
+        if let Some(read) = read {
+            read.record("read")?;
+        }
         Ok(text)
     }
     pub fn action(&self, saved: &Value, action: Action) -> Result<Receipt> {

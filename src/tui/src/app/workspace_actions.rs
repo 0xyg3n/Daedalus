@@ -193,7 +193,11 @@ pub fn launch_plan(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         #[cfg(unix)]
-        let shell = ("/bin/sh".into(), vec!["-i".into()], environment);
+        let shell = (
+            super::native_terminal::default_shell().into(),
+            vec!["-i".into()],
+            environment,
+        );
         #[cfg(windows)]
         let shell = (
             windows_shell(&environment)?,
@@ -366,6 +370,13 @@ pub fn create(
     }
     let mut process = Command::new(&adapter.tmux);
     process.args(&args).env_clear();
+    // Select the operator's tmux config and socket directory, independently of a
+    // harness-specific XDG profile. Targets with a live anchor already have -S.
+    for key in ["XDG_CONFIG_HOME", "TMUX_TMPDIR"] {
+        if let Some(value) = std::env::var_os(key).filter(|v| Path::new(v).is_absolute()) {
+            process.env(key, value);
+        }
+    }
     for (key, value) in &launch.environment {
         if [
             "HOME",

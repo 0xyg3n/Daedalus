@@ -2677,6 +2677,13 @@ fn footer(f: &mut Frame, area: Rect, ui: &mut Ui) {
     } else {
         status
     };
+    let access_status;
+    let status = if !ui.status_error && !ui.snapshot.pane_access_badge.is_empty() {
+        access_status = format!("{}  {status}", ui.snapshot.pane_access_badge);
+        &access_status
+    } else {
+        status
+    };
     let identity_status;
     let status = if ui.page == WORKSPACES
         && ui.embed.is_none()

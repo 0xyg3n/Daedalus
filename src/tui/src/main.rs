@@ -147,6 +147,21 @@ fn main() -> io::Result<()> {
         return daedalus_tui::app::orchestration::run(&args[1..], &mut io::stdout())
             .map_err(io::Error::other);
     }
+    if let Some(tool @ ("bash" | "claude" | "grok" | "codex")) = args.first().map(String::as_str) {
+        return daedalus_tui::app::quick_launch::launch(tool, &args[1..]).map_err(io::Error::other);
+    }
+    if args.first().is_some_and(|arg| arg == "identity") {
+        return daedalus_tui::app::quick_launch::identity(&args[1..], &mut io::stdout())
+            .map_err(io::Error::other);
+    }
+    if args.first().is_some_and(|arg| arg == "access") {
+        return daedalus_tui::app::pane_access::run(&args[1..], &mut io::stdout())
+            .map_err(io::Error::other);
+    }
+    if args.first().is_some_and(|arg| arg == "tmux-profile") {
+        return daedalus_tui::app::quick_launch::tmux_profile(&args[1..], &mut io::stdout())
+            .map_err(io::Error::other);
+    }
     let popup = args.first().is_some_and(|a| a == "popup");
     if args.first().is_some_and(|a| a == "herdr") {
         daedalus_tui::app::herdr_integration::run(&args[1..], &mut io::stdout())
@@ -373,7 +388,7 @@ fn main() -> io::Result<()> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, setup, shell, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F2 actions, F3 focus, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch layouts; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
+            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F2 actions, F3 focus, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch layouts; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -2282,12 +2297,13 @@ fn choose_switcher(ui: &mut Ui, rank: Option<usize>) -> Step {
 }
 
 fn quick_action(ui: &mut Ui, action: &str) -> Step {
-    if action == "terminal.new" {
+    if action == "terminal.new" || (action == "terminal.shell-below" && ui.snapshot.terminals == 0)
+    {
         let node = ui.selected_terminal().unwrap_or_default();
         return Step::Send(json!({
             "op": "action",
             "page": WORKSPACES,
-            "action": "terminal.new",
+            "action": action,
             "node": node,
             "view": view_state(ui),
         }));

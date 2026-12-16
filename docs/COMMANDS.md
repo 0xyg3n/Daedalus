@@ -1,5 +1,24 @@
 # Commands
 
+## Open a terminal and manage identities
+
+On Linux, `daedalus bash` opens an interactive Bash in the current folder. `daedalus shell` also prefers Bash and falls back to sh when Bash is unavailable. Use `daedalus claude`, `daedalus grok` or `daedalus codex` to open an installed harness in a native terminal. Each uses its saved account profile and configured gateway. These commands start fresh conversations. Ctrl+] then D detaches. The terminal remains available in Manage. Pass `--config-dir DIR` to select an instance. Manage → New shell here can start the first native terminal. In New workspace, leave the folder empty for the configured workspace, or enter an existing relative or absolute folder.
+
+`daedalus identity` shows the instance name, workspace and effective native profile directories. `daedalus identity name NAME` updates the instance name. `daedalus identity profile claude DIRECTORY` sets Claude's existing account directory; `inherit` clears the override. The same form works for Codex and Grok. Existing running tools keep their launch profile. For an existing Armonia identity, use `daedalus agent-identity --help` for preview, apply and status.
+
+## Local pane access
+
+`daedalus access on` enables access records for this OS user. `access history` shows UTC time, the Daedalus reader, read type, result and a terminal-generation key. `access badge` shows the most recent event for 12 seconds. The dashboard footer also shows this badge. Identical reads are coalesced within ten seconds. History is capped at 2,048 rows and pruned to seven days on writes. `access deny KEY` blocks future adapter previews and captures for that exact generation and records VIOLATION on a blocked attempt. `access allow KEY` lifts the rule. `access off` disables collection and enforcement; existing history remains available.
+
+Coverage includes verified adapter capture and preview operations on tmux, Herdr and native terminals, plus the native CLI capture command. Interactive streams, independent tmux clients, external agents and other tools can access terminals outside these adapters. The reader label identifies Daedalus. Records contain no screen contents, commands, socket paths or credentials.
+
+## Portable tmux profile on Linux
+
+`daedalus tmux-profile start` starts or attaches to a separate tmux server named daedalus with the portable profile. Use `tmux-profile show` to inspect it or `tmux-profile install` to write the managed file under `~/.config/daedalus/tmux/`. To use it on your usual server, source that file from your own tmux config. The installer only writes its managed file. The supplied status commands expect `daedalus` on PATH. The profile uses Ctrl+a, h/j/k/l, vi copy mode, F12 for nested tmux, a bottom status bar and prefix V for access history. Start with `daedalus access on` to see captured events. Host-specific SSH destinations, plugins and personal hook scripts stay in the local tmux configuration.
+
+The native Linux terminal works without tmux or Herdr. To install either backend, open setup and select tmux, Herdr or both in the reviewed dependency step. Start a Herdr session before selecting it as a workspace backend.
+
+
 `daedalus` is the TUI, the CLI, the Telegram service and the hook runtime. Run
 `daedalus --help`, or `daedalus COMMAND --help`, for exact options. `ABS` means an
 absolute path. A `--target` is a JSON file holding one exact terminal from
@@ -734,3 +753,23 @@ In the pane context menu, save a named checkpoint, save and open it in a new pan
 In Tree, F4, Ctrl+Enter or a row double-click opens Tetris for that workspace, tab or pane. Shift+F10 and the Menu key open the selected row's context menu. Menu categories support Tab / Shift+Tab; typing searches every category. Tetris includes Tree, Actions, Shell+ and Fit controls where space allows, workspace half sizing, and saved-layout selection. Esc returns to Tree after detaching or clearing search as needed.
 
 The contextual bottom bar provides clickable shortcuts and hover explanations. F2 and right-click open the same action menu. F1 All keys stays visible when narrow windows hide secondary buttons. Dialog controls share the keyboard reply path; Show controls restores a hidden bar without sending text to an attached pane.
+
+### Native attach notifications (Unix)
+
+Run `daedalus access on` to enable local Daedalus read history. Run one of
+these foreground watchers; Ctrl+C stops it. No Python or tmux wrapper is
+needed for Herdr. The relevant terminal CLI must be on PATH.
+
+- Inside Herdr, use `daedalus access attaches` for the latest 64 recognized
+  events (last 8 MiB of the standard session server log, UTC). Use
+  `daedalus access watch herdr` for bottom-left notices, or set HERDR_SESSION
+  explicitly outside Herdr. A server-local client ID is not a user identity.
+- Inside tmux, use `daedalus access watch tmux "$(tmux display-message -p '#{client_tty}')"`.
+  This watches the selected server's client list and displays notices on the
+  chosen client. Changing sessions appears as leaving one and joining another.
+- Both watchers skip the initial history and group changes every two seconds.
+  Short connections, rotated logs, and bursts beyond the history limit may be
+  missed. Delivery errors go to stderr. Attach notices are not violations.
+  VIOLATION means that a Daedalus adapter read was blocked by a local deny rule;
+  it does not detect arbitrary external reads. Use `daedalus access history`
+  for recent Daedalus reads and rule targets. No screen contents are recorded.
