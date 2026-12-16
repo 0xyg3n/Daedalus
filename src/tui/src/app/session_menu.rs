@@ -993,6 +993,23 @@ impl SessionMenu {
         if !available(action) {
             return Err("This action is unsupported by this operation".into());
         }
+        if matches!(action, "terminal.new" | "terminal.shell-below")
+            && view.selected.is_none()
+            && self.panes().is_empty()
+        {
+            let request = WorkspaceRequest::Create {
+                backend: crate::core::identity::Backend::Native,
+                anchor: None,
+                name: "Workspace".into(),
+                cwd: config.agent_home.clone(),
+                tool: "shell".into(),
+            };
+            return if action == "terminal.new" {
+                self.workspace_tool(seq, request)
+            } else {
+                self.workspace_confirm(seq, request)
+            };
+        }
         if action == "terminal.new"
             && view.selected.is_none()
             && let Some(pane) =
@@ -1706,7 +1723,7 @@ impl SessionMenu {
                     .collect::<Vec<_>>();
                 if panes.is_empty() {
                     if backend == crate::core::identity::Backend::Herdr {
-                        return Err("No live Herdr server found".into());
+                        return Err("No live Herdr server found. Use Setup → Dependencies to install Herdr, then open a Herdr session. The built-in native terminal works immediately.".into());
                     }
                     self.input(
                         seq,
@@ -1751,7 +1768,7 @@ impl SessionMenu {
                         anchor,
                         name: text.into(),
                     },
-                    "Existing project directory",
+                    "Project directory (Enter for the configured workspace)",
                 )
             }
             Stage::ProjectPath {
@@ -1759,15 +1776,30 @@ impl SessionMenu {
                 anchor,
                 name,
             } => {
-                let path = std::path::Path::new(text);
-                crate::core::layouts::check_path(path)?;
+                let workspace = std::path::Path::new(&config.agent_home);
+                let path = if let Ok(rest) = std::path::Path::new(text).strip_prefix("~") {
+                    let home = std::env::var_os("HOME")
+                        .or_else(|| std::env::var_os("USERPROFILE"))
+                        .ok_or("Home directory unavailable")?;
+                    std::path::PathBuf::from(home).join(rest)
+                } else {
+                    workspace.join(text)
+                };
+                if crate::core::layouts::check_path(&path).is_err() || !path.is_dir() {
+                    return self.dialog(seq, Stage::ProjectPath { backend, anchor, name }, "input",
+                        "Choose an existing project directory",
+                        json!({"description":format!("Enter a directory or leave blank for {}. Parent traversal and linked paths are unavailable.",workspace.display())}));
+                }
                 self.workspace_tool(
                     seq,
                     WorkspaceRequest::Create {
                         backend,
                         anchor,
                         name,
-                        cwd: text.into(),
+                        cwd: path
+                            .to_str()
+                            .ok_or("Project directory must be UTF-8")?
+                            .into(),
                         tool: String::new(),
                     },
                 )
@@ -3567,20 +3599,16 @@ mod tests {
     fn project_creation_and_organization_keep_exact_targets_and_confirm_before_effect() {
         let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);
         start(&mut menu, &mut source, &mut seq, "project.new");
-        for value in [
-            "tmux",
-            "0",
-            "new_project",
-            crate::test_support::path("/tmp"),
-            "shell",
-        ] {
+        let directory = std::env::temp_dir();
+        let folder = directory.to_str().unwrap();
+        for value in ["tmux", "0", "new_project", folder, "shell"] {
             reply(&mut menu, &mut source, &mut seq, json!(value)).unwrap();
         }
         assert!(source.requests.is_empty());
         reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
         match source.requests.last().unwrap() {
             Request::Workspace(request) => assert!(
-                matches!(&**request,WorkspaceRequest::Create{anchor:Some(p),name,cwd,tool,..} if p==&pane()&&name=="new_project"&&cwd==crate::test_support::path("/tmp")&&tool=="shell")
+                matches!(&**request,WorkspaceRequest::Create{anchor:Some(p),name,cwd,tool,..} if p==&pane()&&name=="new_project"&&cwd==folder&&tool=="shell")
             ),
             _ => panic!("Missing project create"),
         }
@@ -3675,8 +3703,25 @@ mod tests {
         assert_eq!(options.frames[0]["options"][0][0], "native");
         let name = reply(&mut menu, &mut source, &mut seq, json!("native")).unwrap();
         assert_eq!(name.frames[0]["title"], "Project name");
-        for value in ["my_project", crate::test_support::path("/tmp"), "shell"] {
-            reply(&mut menu, &mut source, &mut seq, json!(value)).unwrap();
+        let config = ControlConfig::fresh(&std::env::temp_dir()).unwrap();
+        for value in ["my_project", "../invalid", "", "shell"] {
+            let frame = menu
+                .reply(
+                    &json!({"op":"reply","id":seq,"value":value}),
+                    &mut source,
+                    &config,
+                    &mut seq,
+                )
+                .unwrap();
+            if value == "../invalid" {
+                assert_eq!(
+                    frame.frames[0]["title"],
+                    "Choose an existing project directory"
+                );
+            }
+            if value.is_empty() {
+                assert_eq!(frame.frames[0]["title"], "Start a shell or AI tool");
+            }
         }
         assert!(source.requests.is_empty());
         reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
@@ -3687,6 +3732,30 @@ mod tests {
             ))
         );
     }
+    #[test]
+    fn new_shell_on_an_empty_machine_uses_the_configured_workspace() {
+        let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);
+        let mut empty = view();
+        empty.snapshot["panes"] = json!([]);
+        empty.selected = None;
+        let result = menu
+            .start(
+                "terminal.shell-below",
+                empty,
+                &mut source,
+                &config(),
+                &mut seq,
+            )
+            .unwrap();
+        assert_eq!(result.frames[0]["kind"], "dialog");
+        reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+        assert!(
+            matches!(source.requests.last(),Some(Request::Workspace(r)) if matches!(&**r,
+            WorkspaceRequest::Create{backend:crate::core::identity::Backend::Native,cwd,tool,..}
+            if cwd==&config().agent_home && tool=="shell"))
+        );
+    }
+
     #[test]
     fn native_menus_offer_supported_organization_and_watch_guidance() {
         let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);

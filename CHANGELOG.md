@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-beta.64
+
+- Watch Herdr or tmux connections and blocked Daedalus reads with native Unix notifications. No Python helper required.
+- Retry workspace restoration after failed startup or native discovery deadlines. Limit Windows discovery delays caused by stale terminal entries.
+- Recreate interrupted Windows native panes as clean shells on next configured launch, without replaying commands or duplicating live panes.
+
+- Open a native Bash terminal from an empty Linux workspace. The project dialog accepts Enter for the configured workspace, relative folders, and home-relative paths, and retains the dialog on invalid input.
+- Start Bash, Claude, Grok or Codex directly from the CLI using the selected instance. Inspect or change the instance name and harness profiles with `daedalus identity`.
+- Enable local pane access history, inspect recent reads in the dashboard or tmux, and deny reviewed pane generations. A portable tmux profile includes navigation, copy mode, nested-session controls and the access badge.
+
 ## 0.2.0-beta.63
 
 Changes since the public 0.2.0-beta.51 prerelease.

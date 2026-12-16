@@ -1035,6 +1035,8 @@ pub struct Snapshot {
     pub observed_at: f64,
     pub agent_activity_max_age_ms: u64,
     pub display_limited: bool,
+    #[serde(default)]
+    pub pane_access_badge: String,
     pub terminals: usize,
     pub views: usize,
     pub routes: usize,

@@ -115,3 +115,7 @@ pub mod herdr_integration;
 
 #[cfg(unix)]
 pub mod native_client;
+
+mod herdr_attaches;
+pub mod pane_access;
+pub mod quick_launch;

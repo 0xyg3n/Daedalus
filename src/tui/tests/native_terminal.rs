@@ -873,3 +873,25 @@ fn discovery_and_failed_reads_do_not_create_user_state() {
     );
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
 }
+
+#[test]
+fn enabled_access_history_records_only_metadata_and_blocks_a_reviewed_generation() {
+    let mut fx = Fixture::new();
+    let info = fx.start();
+    let capture = ["terminal-native", "capture", &info.id, &info.generation];
+    fx.ok(&capture);
+    assert!(fx.run(&["access", "history"]).stdout.is_empty());
+    assert!(fx.run(&["access", "on"]).status.success());
+    fx.ok(&capture);
+    let history = String::from_utf8(fx.run(&["access", "history"]).stdout).unwrap();
+    let key = history.split_whitespace().last().unwrap();
+    assert_eq!(key.len(), 64);
+    assert!(!history.contains(fx.root.to_str().unwrap()));
+    assert!(fx.run(&["access", "deny", key]).status.success());
+    let refused = fx.run(&capture);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("VIOLATION"));
+    assert!(String::from_utf8_lossy(&fx.run(&["access", "badge"]).stdout).contains("VIOLATION"));
+    assert!(fx.run(&["access", "allow", key]).status.success());
+    fx.ok(&capture);
+}

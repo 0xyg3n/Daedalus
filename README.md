@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.63/daedalus-0.2.0-beta.63-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.63/Daedalus-0.2.0-beta.63-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/daedalus-0.2.0-beta.64-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/Daedalus-0.2.0-beta.64-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
 </p>
 <p align="center">
   SHA-256:
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.63/daedalus-0.2.0-beta.63-x86_64-linux.sha256">Linux</a> ·
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.63/Daedalus-0.2.0-beta.63-setup.exe.sha256">Windows</a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/daedalus-0.2.0-beta.64-x86_64-linux.sha256">Linux</a> ·
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/Daedalus-0.2.0-beta.64-setup.exe.sha256">Windows</a>
 </p>
 
 [Release notes and all downloads](https://github.com/0xyg3n/Daedalus/releases).
@@ -66,9 +66,19 @@ setup file. It installs Daedalus and creates a Start Menu shortcut.
 then launch setup:
 
 ```sh
-chmod +x daedalus-0.2.0-beta.63-x86_64-linux
-./daedalus-0.2.0-beta.63-x86_64-linux setup
+chmod +x daedalus-0.2.0-beta.64-x86_64-linux
+./daedalus-0.2.0-beta.64-x86_64-linux setup
 ```
+
+To use the short command names after a direct download, install the executable on your PATH:
+
+```bash
+install -Dm755 ./daedalus-0.2.0-beta.64-x86_64-linux "$HOME/.local/bin/daedalus"
+export PATH="$HOME/.local/bin:$PATH"
+daedalus bash
+```
+
+Open an installed agent with `daedalus claude`, `daedalus grok` or `daedalus codex`. Use `daedalus identity` to see the active profiles. [Terminal, identity, access history and tmux commands](docs/COMMANDS.md#open-a-terminal-and-manage-identities)
 
 To install from source on Linux:
 
@@ -96,6 +106,13 @@ daedalus shell --workspace my-project --name agent -- claude
 
 Run any installed shell or harness using its normal arguments. Native terminals
 use Linux PTYs or Windows ConPTY and are discoverable across launch directories.
+On Windows, reopening reconnects to live native panes. After sign-out or reboot,
+a configured workspace with native discovery enabled recreates interrupted panes
+as fresh cmd shells with their saved names, workspaces, launch directories and
+dimensions. This applies to panes created from beta.64 onward. Normal shell exit
+or explicit close removes the record. Commands, agent conversations and screen
+contents are not replayed. Resume agents through their own session history.
+
 Existing [tmux](https://github.com/tmux/tmux) and [Herdr](https://herdr.dev/) sessions
 can also be managed, including Herdr sessions inside tmux.
 
@@ -182,3 +199,7 @@ For development, run `./scripts/check.sh`. Coding agents should read [AGENTS.md]
 Licensed under [Apache-2.0](LICENSE). Tool names and icons belong to their owners;
 see [NOTICE](NOTICE). Special thanks to [Xtacy856X](https://github.com/Xtacy856X)
 for Windows testing, debugging and feedback.
+
+### Terminal access notices (Unix)
+
+Use `daedalus access attaches` inside Herdr, or run `daedalus access watch herdr` for live notices. Connections are informational; blocked Daedalus reads are flagged separately. See [Herdr and tmux setup and limits](docs/COMMANDS.md#native-attach-notifications-unix).

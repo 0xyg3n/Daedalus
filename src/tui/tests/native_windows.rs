@@ -170,3 +170,103 @@ fn fresh_setup_and_backend_launch_do_not_start_telegram() {
         assert_eq!(command.get_program(), installed.as_os_str());
     }
 }
+
+#[test]
+fn fresh_clients_rediscover_all_live_conpty_panes() {
+    struct Panes(Scratch, Vec<native_terminal::SessionInfo>);
+    impl Panes {
+        fn run(&self, args: &[&str]) -> std::process::Output {
+            std::process::Command::new(env!("CARGO_BIN_EXE_daedalus-tui"))
+                .env("LOCALAPPDATA", &self.0.0)
+                .env("USERPROFILE", &self.0.0)
+                .current_dir(&self.0.0)
+                .arg("terminal-native")
+                .args(args)
+                .output()
+                .unwrap()
+        }
+    }
+    impl Drop for Panes {
+        fn drop(&mut self) {
+            for s in &self.1 {
+                let _ = self.run(&["close", &s.id, &s.generation]);
+            }
+        }
+    }
+    let mut panes = Panes(Scratch::new("reopen"), Vec::new());
+    for name in ["one", "two", "three"] {
+        let out = panes.run(&[
+            "start",
+            "--name",
+            name,
+            "--workspace",
+            "Alpha",
+            "--",
+            "cmd.exe",
+            "/D",
+            "/K",
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        panes.1.push(serde_json::from_slice(&out.stdout).unwrap());
+    }
+    // Simulate one daemon lost at logout alongside live panes. A subsequent
+    // backend (including after a binary update) must not duplicate either.
+    let config = panes.0.0.join("instance");
+    SetupPlan::fresh(&config, ControlConfig::fresh(&panes.0.0).unwrap())
+        .unwrap()
+        .apply()
+        .unwrap();
+    let dir = panes.0.0.join("Daedalus/terminals/reopen");
+    let id = "f".repeat(64);
+    write_private(&dir.join(format!("{id}.lock")), b"0");
+    write_private(
+        &dir.join(format!("{id}.pane")),
+        &serde_json::to_vec(&serde_json::json!({
+            "name":"lost","workspace":"Alpha","cwd":panes.0.0,"cols":80,"rows":24
+        }))
+        .unwrap(),
+    );
+    for iteration in 0..2 {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_daedalus-tui"))
+            .env("LOCALAPPDATA", &panes.0.0)
+            .env("USERPROFILE", &panes.0.0)
+            .current_dir(&panes.0.0)
+            .args(["backend", "--stdio", "--config-dir"])
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let diagnostics = String::from_utf8_lossy(&out.stderr);
+        let out = panes.run(&["list"]);
+        assert!(out.status.success());
+        let found: Vec<native_terminal::SessionInfo> = serde_json::from_slice(&out.stdout).unwrap();
+        if iteration == 0 {
+            let restored = found.iter().find(|f| f.name == "lost").unwrap_or_else(|| {
+                panic!(
+                    "missing restored pane; live={}, record={}, claimed={}, backend={diagnostics}",
+                    found.len(),
+                    dir.join(format!("{id}.pane")).exists(),
+                    dir.join(format!("{id}.pending")).exists()
+                )
+            });
+            assert_ne!(restored.id, id);
+            panes.1.push(restored.clone());
+        }
+        assert_eq!(found.len(), panes.1.len());
+        for s in &panes.1 {
+            assert!(found.iter().any(|f| f.id == s.id
+                && f.generation == s.generation
+                && f.workspace == "Alpha"
+                && f.name == s.name));
+        }
+    }
+}
