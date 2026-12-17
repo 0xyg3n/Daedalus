@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-beta.65
+- Repair missing Windows install receipts for verified beta.63, beta.64 or identical current binaries left behind after uninstall. Keep rejecting unknown binaries and conflicting receipts.
+
+- Keep the selected row of boxed menus such as Hermes /model visible in short and wrapped terminal views. Native launches ignore stale inherited COLUMNS and LINES.
+- Windows: use the per-user LocalAppData folder for setup and check the installed executable before creating shortcuts. Reinstalling identical verified bytes no longer replaces the executable or stops managed services.
+- Restore previously running managed Telegram services when an in-use executable prevents replacement.
+
 ## 0.2.0-beta.64
 
 - Watch Herdr or tmux connections and blocked Daedalus reads with native Unix notifications. No Python helper required.

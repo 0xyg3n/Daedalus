@@ -6,7 +6,7 @@ param(
     [string]$Binary,
     [uri]$DownloadUrl,
     [string]$Sha256,
-    [string]$Prefix = (Join-Path $env:LOCALAPPDATA 'Daedalus'),
+    [string]$Prefix = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Daedalus'),
     [switch]$Plan,
     [switch]$InstallDependencies,
     [switch]$AllowEmulation
@@ -118,47 +118,6 @@ namespace DaedalusInstall {
         throw "Cannot replace ${DestinationPath} ($($win32.Message)). No installation files or private configuration were deleted."
     }
 }
-function Invoke-ManagedServiceRelease([string]$Executable) {
-    # Existing helper: stops the managed Telegram service and does not delete files.
-    # There is no install flag that does this itself. Do not kill the helper or Telegram.
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $Executable
-    $info.Arguments = 'uninstall --prepare --yes'
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    if ($env:SystemRoot -and (Test-Path -LiteralPath $env:SystemRoot)) {
-        $info.WorkingDirectory = $env:SystemRoot
-    }
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $info
-    $started = $false
-    try {
-        $started = $process.Start()
-        if (-not $started) { throw 'Daedalus maintenance process did not start.' }
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(180000)) {
-            throw 'Daedalus did not finish releasing the installed executable within 180 seconds. The maintenance process was not killed. No installation files or private configuration were deleted.'
-        }
-        if (-not $stdoutTask.Wait(5000) -or -not $stderrTask.Wait(5000)) {
-            throw 'Daedalus did not report its shutdown result. No installation files or private configuration were deleted.'
-        }
-        if ($process.ExitCode -ne 0) {
-            $detail = ("$($stderrTask.Result) $($stdoutTask.Result)").Trim()
-            throw "Daedalus could not release the installed executable. Close other Daedalus windows and retry. No installation files or private configuration were deleted. $detail"
-        }
-    } catch {
-        $message = $_.Exception.Message
-        if ($message -notlike '*were deleted*') {
-            throw "Daedalus could not release the installed executable ($message). No installation files or private configuration were deleted."
-        }
-        throw
-    } finally {
-        if ($started -and $process.HasExited) { $process.Dispose() }
-    }
-}
 if ($env:OS -ne 'Windows_NT') { throw 'Run this installer in native Windows PowerShell.' }
 $architecture = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $architecture = $env:PROCESSOR_ARCHITEW6432 }
@@ -181,11 +140,15 @@ $Prefix = [IO.Path]::GetFullPath($Prefix)
 $binDirectory = Join-Path $Prefix 'bin'
 $destination = Join-Path $binDirectory 'daedalus.exe'
 $receiptPath = Join-Path $Prefix 'install.json'
+$defaultPrefix = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Daedalus'
 if (Test-Path -LiteralPath $destination) {
-    if (-not (Test-Path -LiteralPath $receiptPath)) { throw 'Refusing to replace an executable not owned by this installer.' }
-    $prior = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-    if ($prior.version -ne 1 -or $prior.sha256 -notmatch '^[a-f0-9]{64}$' -or (Get-Hash $destination) -ne $prior.sha256) {
-        throw 'Installed executable changed or ownership receipt is invalid; review it before replacement.'
+    if (Test-Path -LiteralPath $receiptPath) {
+        $prior = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        if ($prior.version -ne 1 -or $prior.sha256 -notmatch '^[a-f0-9]{64}$' -or (Get-Hash $destination) -ne $prior.sha256) {
+            throw 'Installed executable changed or ownership receipt is invalid; review it before replacement.'
+        }
+    } elseif ($Prefix.TrimEnd('\') -ine $defaultPrefix) {
+        throw 'Missing receipt in a custom installation. No executable was replaced.'
     }
 }
 $missing = @()
@@ -214,7 +177,7 @@ if ($Source) { Write-Host "Build committed revision '$Ref' from $Source in a tem
 if ($Binary) { Write-Host "Install reviewed local executable: $Binary" }
 if ($DownloadUrl) { Write-Host "Download executable over HTTPS; verify SHA-256 before installation." }
 Write-Host 'Install versioned executable and bin/daedalus.exe. Private configuration is preserved. No PATH, bot, or profile changes.'
-Write-Host 'Replacing the default per-user install runs "uninstall --prepare --yes" so a managed Telegram service can release the old executable. It does not kill processes, delete configuration, or start a service.'
+Write-Host 'Default upgrades run the verified native installer, which restarts previously running managed Telegram services.'
 if ($missing.Count) {
     Write-Host ('Missing build prerequisites: ' + ($missing -join ', '))
     if ($missing -contains 'git') { Write-Host 'winget install --exact --id Git.Git' }
@@ -267,18 +230,20 @@ try {
         if ((Get-Hash $releaseBinary) -ne $hash) { throw 'Existing versioned executable has changed.' }
     } else { Write-NewPrivateInstallFile $releaseBinary ([IO.File]::ReadAllBytes($candidate)) }
     Set-PrivateInstallAcl $releaseBinary
+    if ($Prefix.TrimEnd('\') -ieq $defaultPrefix -and (Test-Path -LiteralPath $destination)) {
+        # Use the same receipt checks and service lifecycle as setup.exe.
+        & $releaseBinary install --yes
+        if ($LASTEXITCODE -ne 0) { throw "Native upgrade failed (exit $LASTEXITCODE)." }
+        if ((Get-Hash $destination) -ne $hash) { throw 'Installed binary does not match the upgrade.' }
+        Write-Host "Installed: $destination"
+        return
+    }
     $staged = Join-Path $binDirectory ('daedalus-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Write-NewPrivateInstallFile $staged ([IO.File]::ReadAllBytes($releaseBinary))
         Set-PrivateInstallAcl $staged
         if ((Get-Hash $staged) -ne $hash) { throw 'Installed copy failed checksum verification.' }
         $hadDestination = Test-Path -LiteralPath $destination
-        $replacingDefault = $false
-        if ($hadDestination -and $env:LOCALAPPDATA) {
-            $defaultPrefix = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Daedalus')).TrimEnd('\')
-            if ($Prefix.TrimEnd('\') -ieq $defaultPrefix) { $replacingDefault = $true }
-        }
-        if ($replacingDefault) { Invoke-ManagedServiceRelease $releaseBinary }
         try { Move-PrivateInstallFile $staged $destination }
         catch {
             if ($hadDestination -and -not (Test-Path -LiteralPath $destination)) {
