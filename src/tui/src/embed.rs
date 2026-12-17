@@ -394,6 +394,7 @@ pub struct Embed {
     pub prefix: bool,
     /// tmux only: this client sizes the window (explicit, affects other viewers).
     pub fit: bool,
+    picker_open: bool,
     pub notice: String,
     pub scrollback_rows: usize,
     pub scroll_notice: Option<&'static str>,
@@ -487,6 +488,7 @@ impl Embed {
             parser: vt100::Parser::new(rows.max(2), cols.max(2), 4096),
             prefix: false,
             fit: false,
+            picker_open: false,
             viewport: (rows, cols),
             origin: None,
             scroll: (0, 0),
@@ -840,6 +842,12 @@ impl Embed {
                     self.parser = vt100::Parser::new(h, w, 0);
                 }
                 self.parser.process(&bytes);
+                if self.plan.adapter == "native-session" && self.scrollback_rows == 0 {
+                    self.picker_open = self.parser.screen().rows(0, w.min(64)).any(|line| {
+                        let line = line.trim_start();
+                        line.starts_with("╭─") && line.contains("Model Picker")
+                    });
+                }
                 if self.phase == Phase::Connecting {
                     self.phase = Phase::Live;
                     self.retries = 0;
@@ -1049,6 +1057,17 @@ impl Embed {
     /// tmux only: size the window from this view (explicit; like attaching from
     /// a terminal of this size, other viewers see the change).
     pub fn set_fit(&mut self, fit: bool) {
+        if self.plan.adapter == "native-session" && self.live() && self.mode == Mode::Control {
+            self.fit = fit;
+            self.notice = if fit {
+                "Large menu canvas on · Ctrl+] F to reset"
+            } else {
+                "Automatic menu sizing"
+            }
+            .into();
+            self.resize(self.viewport.0, self.viewport.1);
+            return;
+        }
         if !self.is_tmux() || !self.live() || self.mode != Mode::Control {
             return;
         }
@@ -1071,6 +1090,17 @@ impl Embed {
         if rows < 2 || cols < 2 || !self.live() {
             return;
         }
+        // A clipped prompt_toolkit overlay can omit the selected row before
+        // rendering. Give the controlled PTY room to draw it, then project
+        // the selected item into the real tile. Never enlarge an observer.
+        let (rows, cols) = if self.plan.adapter == "native-session"
+            && self.mode == Mode::Control
+            && (self.picker_open || self.fit)
+        {
+            (rows.max(32), cols.max(96))
+        } else {
+            (rows, cols)
+        };
         if self.is_tmux() {
             if changed && self.fit {
                 self.command(Purpose::Flags, "refresh-client -f '!ignore-size'");
@@ -2126,6 +2156,48 @@ fn main() {
         assert!(text.contains("SECOND-LINE"), "{text}");
         assert!(text.contains("THE-VIEW"), "{text}");
         embed.detach();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_picker_resizes_source_and_restores_tile_on_close() {
+        let dir = scratch("native-picker-canvas");
+        let fake = fake_herdr(&dir);
+        for mode in ["control", "observe"] {
+            let mut plan = herdr_plan(&fake, mode, &[]);
+            plan.adapter = "native-session".into();
+            let mut embed = Embed::start(plan, 12, 40).unwrap();
+            assert!(pump_until(&mut embed, |e| e.live()));
+            for (text, open) in [
+                ("╭─ ⚙ Model Picker — Select Provider", true),
+                ("❯ prompt", false),
+            ] {
+                let frame = serde_json::json!({"type":"terminal.frame","width":40,"height":12,"full":true,"bytes":b64_encode(format!("\x1b[2J\x1b[H{text}").as_bytes())});
+                assert!(embed.on_frame(frame.to_string().as_bytes()));
+                embed.resize(12, 40);
+                assert_eq!(embed.viewport, (12, 40));
+                assert_eq!(
+                    embed.requested,
+                    if open && mode == "control" {
+                        (32, 96)
+                    } else {
+                        (12, 40)
+                    }
+                );
+            }
+            embed.set_fit(true);
+            assert_eq!(
+                embed.requested,
+                if mode == "control" {
+                    (32, 96)
+                } else {
+                    (12, 40)
+                }
+            );
+            embed.set_fit(false);
+            assert_eq!(embed.requested, (12, 40));
+            embed.detach();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

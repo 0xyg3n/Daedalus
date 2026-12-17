@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0-beta.66
+
+- Give the boxed Hermes Model Picker at least 96 columns and 32 rows in a controlled native pane. Restore normal sizing when it closes. Use Ctrl+] then F to toggle the larger canvas manually, including before opening /model. Observers do not request the larger canvas.
+
 ## 0.2.0-beta.65
 - Repair missing Windows install receipts for verified beta.63, beta.64 or identical current binaries left behind after uninstall. Keep rejecting unknown binaries and conflicting receipts.
 
