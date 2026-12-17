@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/daedalus-0.2.0-beta.64-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/Daedalus-0.2.0-beta.64-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.65/daedalus-0.2.0-beta.65-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.65/Daedalus-0.2.0-beta.65-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
 </p>
 <p align="center">
   SHA-256:
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/daedalus-0.2.0-beta.64-x86_64-linux.sha256">Linux</a> ·
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.64/Daedalus-0.2.0-beta.64-setup.exe.sha256">Windows</a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.65/daedalus-0.2.0-beta.65-x86_64-linux.sha256">Linux</a> ·
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.65/Daedalus-0.2.0-beta.65-setup.exe.sha256">Windows</a>
 </p>
 
 [Release notes and all downloads](https://github.com/0xyg3n/Daedalus/releases).

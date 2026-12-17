@@ -113,6 +113,8 @@ Function ReleaseInstalledExecutable
 FunctionEnd
 
 Section "Install"
+  ; The native installer always uses the current user's LocalAppData known folder.
+  StrCpy $INSTDIR "$LOCALAPPDATA\Daedalus"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=daedalus.exe "${BINARY}"
@@ -130,6 +132,10 @@ Section "Install"
   MessageBox MB_OK|MB_ICONSTOP "Daedalus could not install for this user. No installation files or private configuration were deleted. Close any remaining Daedalus windows and retry.$\r$\n$\r$\n$1"
   Abort
 inst_copied:
+  IfFileExists "$INSTDIR\bin\daedalus.exe" bin_ready
+  MessageBox MB_OK|MB_ICONSTOP "Cannot find the installed Daedalus executable. Setup will not register a broken shortcut."
+  Abort
+bin_ready:
   CreateShortCut "$SMPROGRAMS\Daedalus.lnk" "$INSTDIR\bin\daedalus.exe" "" "$INSTDIR\bin\daedalus.exe"
   WriteUninstaller "$INSTDIR\Uninstall Daedalus.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Daedalus" "DisplayName" "Daedalus"

@@ -951,6 +951,17 @@ fn serve(root: &Path, id: &str) -> Result<()> {
             command.env(key, value);
         }
     }
+    // Python terminal-size helpers prefer inherited dimensions over the live PTY.
+    // Do not pin a picker to the launcher's former window size.
+    for key in ["COLUMNS", "LINES"] {
+        if !opts
+            .environment
+            .as_ref()
+            .is_some_and(|env| env.contains_key(key))
+        {
+            command.env_remove(key);
+        }
+    }
     // Nested terminals must identify their own transport, not the launcher's.
     for key in [
         "TMUX",

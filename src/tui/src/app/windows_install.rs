@@ -22,7 +22,7 @@ fn private_dir(path: &Path) -> Result<(), String> {
 
 pub fn destination() -> Result<PathBuf, String> {
     let base = platform::user_local_data_directory().map_err(|e| e.to_string())?;
-    Ok(base.join("Daedalus/bin/daedalus.exe"))
+    Ok(base.join("Daedalus").join("bin").join("daedalus.exe"))
 }
 
 /// Run from the uninstaller's temporary helper, never the file being removed.
@@ -84,13 +84,63 @@ fn release_mapped_installation(
     })
 }
 
-fn verify_installed(destination: &Path) -> Result<(), String> {
+// SHA-256 of the public x64 executable assets (not the NSIS wrappers).
+// Only these legacy builds or the exact installer payload can prove a
+// receipt-less installation. Never replace an existing receipt here.
+fn repair_missing_receipt(
+    destination: &Path,
+    receipt: &Path,
+    incoming: &str,
+) -> Result<(), String> {
+    match fs::symlink_metadata(receipt) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("Cannot inspect installation receipt: {e}")),
+    }
+    platform::secure_owned_file(destination)
+        .map_err(|e| format!("Cannot verify ownership of the remaining executable: {e}"))?;
+    let mut file = platform::open_private(destination, false, false).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_BINARY + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if bytes.len() as u64 > MAX_BINARY
+        || (digest != incoming
+            && !matches!(
+                digest.as_str(),
+                "2203090739d89072c16ad326feeab1a7d62842623cbb30a82638c73d61397b9f"
+                    | "41e761fa5388fe8651c44ef635458d6c38af2931257d9313711edf6777f7ee9d"
+            ))
+    {
+        return Err("Missing install.json and unrecognized executable. Keep a backup and move the old executable out of the bin directory before retrying setup.".into());
+    }
+    let record = serde_json::json!({"version":1,"sha256":digest,"target":"x86_64-windows"});
+    let mut output = platform::create_private_new(receipt)
+        .map_err(|e| format!("Cannot create missing installation receipt: {e}"))?;
+    output
+        .write_all(record.to_string().as_bytes())
+        .and_then(|_| output.sync_all())
+        .map_err(|e| e.to_string())
+}
+
+fn verify_installed(destination: &Path) -> Result<String, String> {
     let base = destination
         .parent()
         .and_then(Path::parent)
         .ok_or("Missing Daedalus install directory")?;
     let receipt = base.join("install.json");
-    platform::secure_owned_file(&receipt).map_err(|_| "Cannot verify install receipt ownership")?;
+    if !receipt
+        .try_exists()
+        .map_err(|e| format!("Cannot inspect install.json: {e}"))?
+    {
+        return Err(
+            "Missing install.json. Run the current setup to repair the installation.".into(),
+        );
+    }
+    platform::secure_owned_file(&receipt)
+        .map_err(|e| format!("Cannot verify install receipt ownership: {e}"))?;
     let bytes = layouts::read_private(&receipt)?
         .ok_or("Existing Daedalus installer receipt disappeared")?;
     let record = receipt_record(&bytes)?;
@@ -108,14 +158,13 @@ fn verify_installed(destination: &Path) -> Result<(), String> {
         .take(MAX_BINARY + 1)
         .read_to_end(&mut previous)
         .map_err(|e| e.to_string())?;
-    if previous.len() as u64 > MAX_BINARY
-        || !format!("{:x}", Sha256::digest(&previous)).eq_ignore_ascii_case(expected)
-    {
+    let actual = format!("{:x}", Sha256::digest(&previous));
+    if previous.len() as u64 > MAX_BINARY || !actual.eq_ignore_ascii_case(expected) {
         return Err(
             "Installed executable differs from its receipt; installation has been kept".into(),
         );
     }
-    Ok(())
+    Ok(actual)
 }
 
 fn wait_for_parent(pid: u32) -> Result<(), String> {
@@ -168,18 +217,25 @@ pub fn install_current(wait_pid: Option<u32>) -> Result<PathBuf, String> {
     let digest = format!("{:x}", Sha256::digest(&bytes));
 
     let receipt = base.join("install.json");
+    // Setup extracts to a different file on every run. Compare verified
+    // contents before interrupting services or trying to replace a mapped image.
     if destination.exists() {
-        verify_installed(&destination)?;
+        repair_missing_receipt(&destination, &receipt, &digest)?;
+        let current = verify_installed(&destination)?;
+        platform::secure_owned_file(&destination)
+            .map_err(|e| format!("Cannot secure installed executable: {e}"))?;
+        if current == digest {
+            return Ok(destination);
+        }
     }
-    let same_file = if destination.exists() {
-        let target = platform::open_regular(&destination).map_err(|e| e.to_string())?;
-        platform::file_identity(&input).map_err(|e| e.to_string())?
-            == platform::file_identity(&target).map_err(|e| e.to_string())?
-    } else {
-        false
-    };
+    let mut random = [0u8; 16];
+    platform::random_bytes(&mut random).map_err(|e| e.to_string())?;
+    let temporary = bin.join(format!(
+        ".daedalus-install-{:x}.tmp",
+        u128::from_le_bytes(random)
+    ));
     let mut restart_telegram = Vec::new();
-    if destination.exists() && !same_file {
+    if destination.exists() {
         let cwd = std::env::current_dir().map_err(|_| "Cannot resolve configuration directory")?;
         let preferences = super::startup::preference_directory(&cwd, |key| std::env::var_os(key))?;
         restart_telegram = super::telegram_supervisor::stop_running_services_for_install(
@@ -187,21 +243,8 @@ pub fn install_current(wait_pid: Option<u32>) -> Result<PathBuf, String> {
             &destination,
             std::time::Duration::from_secs(150),
         )?;
-        platform::check_executable_not_running(&destination).map_err(|_| {
-            "Close other Daedalus windows before updating. Telegram was stopped gracefully; your configuration is preserved.".to_string()
-        })?;
     }
-    if destination.exists() {
-        platform::secure_owned_file(&destination)
-            .map_err(|e| format!("Cannot secure installed executable: {e}"))?;
-    }
-    if !same_file {
-        let mut random = [0u8; 16];
-        platform::random_bytes(&mut random).map_err(|e| e.to_string())?;
-        let temporary = bin.join(format!(
-            ".daedalus-install-{:x}.tmp",
-            u128::from_le_bytes(random)
-        ));
+    {
         let result = (|| {
             let mut output = platform::create_private_new(&temporary).map_err(|e| e.to_string())?;
             output.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -209,7 +252,7 @@ pub fn install_current(wait_pid: Option<u32>) -> Result<PathBuf, String> {
             drop(output);
             if destination.exists() {
                 platform::check_executable_not_running(&destination).map_err(|_| {
-                    "Cannot replace installed Daedalus; close the running app and retry".to_string()
+                    "Cannot replace installed Daedalus; close other windows or retry after signing out and back in, before opening Daedalus".to_string()
                 })?;
             }
             platform::replace_private(&temporary, &destination).map_err(|e| {
@@ -269,6 +312,31 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn reinstall_repairs_missing_receipt_only_for_verified_payload() {
+        let f = Fixture::new(false);
+        let receipt = f.root.join("install/install.json");
+        let digest = verify_installed(&f.executable).unwrap();
+        fs::remove_file(&receipt).unwrap();
+        assert!(repair_missing_receipt(&f.executable, &receipt, &"0".repeat(64)).is_err());
+        assert!(!receipt.exists());
+        repair_missing_receipt(&f.executable, &receipt, &digest).unwrap();
+        assert_eq!(verify_installed(&f.executable).unwrap(), digest);
+        fs::write(&receipt, b"malformed").unwrap();
+        repair_missing_receipt(&f.executable, &receipt, &digest).unwrap();
+        assert!(verify_installed(&f.executable).is_err());
+    }
+    #[test]
+    fn reinstall_matches_verified_bytes_not_file_identity() {
+        let f = Fixture::new(false);
+        let source = fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(
+            verify_installed(&f.executable).unwrap(),
+            format!("{:x}", Sha256::digest(&source))
+        );
+        fs::write(&f.executable, b"changed").unwrap();
+        assert!(verify_installed(&f.executable).is_err());
+    }
     struct Fixture {
         root: PathBuf,
         executable: PathBuf,

@@ -1110,7 +1110,12 @@ impl Embed {
         // Unused rows below the prompt must not push real output out of a
         // smaller tile while its source is still waiting to resize.
         let end = screen_content_end(self.parser.screen());
-        let top = end.saturating_sub(area.height);
+        let mut top = end.saturating_sub(area.height);
+        if top > 0
+            && let Some(row) = picker_row(self.parser.screen())
+        {
+            top = top.min(row.saturating_sub(area.height / 2));
+        }
         let left = 0;
         self.scroll = (top, left);
         let shown_w = cols.saturating_sub(left).min(area.width);
@@ -1184,7 +1189,21 @@ impl Embed {
             }
             all
         };
-        let (start, end) = wrapped_window(&segments, usize::from(area.height));
+        let height = usize::from(area.height);
+        let (mut start, mut end) = wrapped_window(&segments, height);
+        if start > 0
+            && height > 0
+            && let Some(row) = picker_row(self.parser.screen())
+            && let Some(first) = segments.iter().position(|seg| seg.0 == row)
+            && first < start
+        {
+            let count = segments[first..]
+                .iter()
+                .take_while(|seg| seg.0 == row)
+                .count();
+            start = first.saturating_sub(height.saturating_sub(count) / 2);
+            end = (start + height).min(segments.len());
+        }
         let shown = &segments[start..end];
         self.scroll = (0, 0);
         self.rows = shown.iter().map(|&(row, left, _)| (row, left)).collect();
@@ -1226,6 +1245,30 @@ impl Embed {
         }
         at
     }
+}
+
+/// A prompt_toolkit picker keeps the terminal cursor in its input widget.
+/// Follow the marked choice inside the box, not a bare shell prompt.
+fn picker_row(screen: &vt100::Screen) -> Option<u16> {
+    if screen.scrollback() != 0 {
+        return None;
+    }
+    let (rows, cols) = screen.size();
+    (0..rows).rev().find(|&row| {
+        let mut border = false;
+        for col in 0..cols.min(16) {
+            let Some(cell) = screen.cell(row, col) else {
+                break;
+            };
+            match cell.contents() {
+                "" | " " => continue,
+                "│" | "┃" if !border => border = true,
+                "❯" | "▶" if border => return true,
+                _ => break,
+            }
+        }
+        false
+    })
 }
 
 /// Last meaningful source row, including the current input line. Physical
@@ -2029,6 +2072,37 @@ fn main() {
         embed.on_frame(&serde_json::to_vec(&live).unwrap());
         assert_eq!(embed.scrollback_rows, 0);
         assert!(embed.scroll_notice.is_none());
+        embed.detach();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn picker_tracks_selected_model_in_short_and_wrapped_views() {
+        let dir = scratch("model-picker");
+        let fake = fake_herdr(&dir);
+        let mut embed = Embed::start(herdr_plan(&fake, "observe", &[]), 24, 64).unwrap();
+        for row in [2, 11, 21] {
+            embed.parser = vt100::Parser::new(24, 64, 0);
+            for n in 2..=21 {
+                let label = if n == row {
+                    "❯ selected-model-long-name"
+                } else {
+                    "  another-model"
+                };
+                embed
+                    .parser
+                    .process(format!("\x1b[{n};1H│ {label}\x1b[{n};50H│").as_bytes());
+            }
+            embed.parser.process("\x1b[24;1H❯ prompt".as_bytes());
+            for width in [64, 20] {
+                let area = Rect::new(0, 0, width, 6);
+                let mut buf = Buffer::empty(area);
+                embed.render(area, &mut buf, &Theme::default());
+                let text: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+                assert!(text.contains("selected-model-long-name"), "{text}");
+                assert!(embed.rows.contains(&(row - 1, 0)));
+            }
+        }
         embed.detach();
         let _ = std::fs::remove_dir_all(dir);
     }
