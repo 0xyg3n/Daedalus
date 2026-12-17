@@ -4,6 +4,7 @@
 
 On Linux, `daedalus bash` opens an interactive Bash in the current folder. `daedalus shell` also prefers Bash and falls back to sh when Bash is unavailable. Use `daedalus claude`, `daedalus grok` or `daedalus codex` to open an installed harness in a native terminal. Each uses its saved account profile and configured gateway. These commands start fresh conversations. Ctrl+] then D detaches. The terminal remains available in Manage. Pass `--config-dir DIR` to select an instance. Manage → New shell here can start the first native terminal. In New workspace, leave the folder empty for the configured workspace, or enter an existing relative or absolute folder.
 
+In a controlled native pane, **Ctrl+] then F** toggles a larger terminal canvas for clipped interactive menus. Daedalus also requests at least 96 columns and 32 rows when it recognizes the boxed Hermes Model Picker title. The visible tile keeps its size.
 `daedalus identity` shows the instance name, workspace and effective native profile directories. `daedalus identity name NAME` updates the instance name. `daedalus identity profile claude DIRECTORY` sets Claude's existing account directory; `inherit` clears the override. The same form works for Codex and Grok. Existing running tools keep their launch profile. For an existing Armonia identity, use `daedalus agent-identity --help` for preview, apply and status.
 
 ## Local pane access
