@@ -55,7 +55,7 @@ reviewed in the TUI. Workers never replay uncertain sends after restarting.
 | Command | Operations |
 | --- | --- |
 | `popup [--config-dir ABS]` | Open the workspace Tetris in a Herdr popup; F12 closes it |
-| `herdr configure --file ABS [--key f12\|prefix+LETTER] [--apply]` | Preview or install the global Herdr popup shortcut, preserving unrelated settings |
+| `herdr configure --file ABS [--key f12\|prefix+LETTER] [--apply]` | Preview or install the global Herdr popup shortcut, preserving unrelated settings. Use `herdr configure --help` for usage. Windows records the current executable path |
 | `daedalus` | Open the control panel; `setup` opens setup (`setup --cli` for prompts) |
 | `shell [--config-dir ABS] [--workspace NAME] [--name NAME] [--cwd ABS] [-- COMMAND ARGS…]` | Start and attach a persistent native terminal; Ctrl+] then D detaches |
 | `terminal-native` | Native terminal `start`, `list`, `capture`, `input`, `resize`, `rename`, `close`, `attach`, `stream` |
