@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.68
+
+- On Windows, install Herdr shortcuts in the standard profile directory with inherited SYSTEM and Administrators permissions. Keep the backup private.
+- Use the absolute Daedalus executable path for Windows popups. Reapply the binding to upgrade the old PATH-based command.
+- Show usage for `daedalus herdr configure --help` and `-h`.
+
 ## 0.2.0-beta.66
 
 - Give the boxed Hermes Model Picker at least 96 columns and 32 rows in a controlled native pane. Restore normal sizing when it closes. Use Ctrl+] then F to toggle the larger canvas manually, including before opening /model. Observers do not request the larger canvas.

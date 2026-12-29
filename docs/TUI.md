@@ -650,7 +650,13 @@ herdr server reload-config
 The default is F12. Use `--key prefix+LETTER` or another function key to open
 the popup. The installer keeps unrelated TOML settings and comments, refuses
 conflicting bindings and backs up the original file as
-`config.toml.daedalus-backup`. The shortcut runs `daedalus popup` from PATH.
+`config.toml.daedalus-backup`. On Linux the shortcut runs `daedalus popup` from
+PATH. On Windows run the installed executable to configure the shortcut.
+It records its absolute path, so Herdr can open the popup without a PATH
+change. Reapply to upgrade a previous `daedalus popup` binding, then reload
+Herdr. Avoid `%` and `!` in the installation path because cmd.exe can expand
+them. The Windows configuration file and directory can grant access to your
+account, SYSTEM and Administrators. New backups are private.
 
 ## Context menu
 

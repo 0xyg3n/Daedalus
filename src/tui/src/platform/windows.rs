@@ -1431,17 +1431,14 @@ mod tests {
         validate_private_dir(&dir).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
-    #[test]
-    fn native_profile_admin_acl_does_not_relax_private_state() {
-        let dir = fixture();
-        let path = dir.join("settings.json");
-        drop(create_private_new(&path).unwrap());
+    fn grant_profile_access(dir: &Path, path: &Path) {
         let sid = current_identity().unwrap();
-        for target in [&dir, &path] {
+        for target in [dir, path] {
             unsafe {
-                let text: Vec<_> = format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;BA)\0")
-                    .encode_utf16()
-                    .collect();
+                let text: Vec<_> =
+                    format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)\0")
+                        .encode_utf16()
+                        .collect();
                 let mut descriptor = ptr::null_mut();
                 assert_ne!(
                     ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -1464,6 +1461,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn herdr_apply_accepts_admin_profile_and_keeps_the_first_backup_private() {
+        use crate::app::herdr_integration::run;
+        let dir = fixture();
+        let path = dir.join("config.toml");
+        let backup = dir.join("config.toml.daedalus-backup");
+        let original = "# existing settings\n";
+        fs::write(&path, original).unwrap();
+        grant_profile_access(&dir, &path);
+        let mut args = vec![
+            "configure".into(),
+            "--file".into(),
+            path.to_str().unwrap().into(),
+        ];
+        run(&args, &mut Vec::new()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!backup.exists());
+        args.push("--apply".into());
+        run(&args, &mut Vec::new()).unwrap();
+        let applied = fs::read_to_string(&path).unwrap();
+        assert!(applied.contains("Daedalus workspace map"));
+        assert!(!applied.contains("daedalus popup"));
+        drop(open_private(&backup, false, false).unwrap());
+        drop(open_private(&path, false, false).unwrap());
+        run(&args, &mut Vec::new()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), applied);
+        args.extend(["--key".into(), "f11".into()]);
+        run(&args, &mut Vec::new()).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_profile_admin_acl_does_not_relax_private_state() {
+        let dir = fixture();
+        let path = dir.join("settings.json");
+        drop(create_private_new(&path).unwrap());
+        grant_profile_access(&dir, &path);
+        let sid = current_identity().unwrap();
         // Wine may normalize administrator ACEs to its Unix owner mapping.
         // Verify the actual policy against the well-known SID independently.
         unsafe {
