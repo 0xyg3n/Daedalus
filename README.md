@@ -19,13 +19,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.68/daedalus-0.2.0-beta.68-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.68/Daedalus-0.2.0-beta.68-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.69/daedalus-0.2.0-beta.69-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.69/Daedalus-0.2.0-beta.69-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
 </p>
 <p align="center">
   SHA-256:
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.68/daedalus-0.2.0-beta.68-x86_64-linux.sha256">Linux</a> ·
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.68/Daedalus-0.2.0-beta.68-setup.exe.sha256">Windows</a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.69/daedalus-0.2.0-beta.69-x86_64-linux.sha256">Linux</a> ·
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.69/Daedalus-0.2.0-beta.69-setup.exe.sha256">Windows</a>
 </p>
 
 [Release notes and all downloads](https://github.com/0xyg3n/Daedalus/releases).
@@ -40,8 +40,10 @@
   find terminals with search, pins and recent destinations.
 - **Keep processes running.** Start a persistent terminal, detach and return from
   another Daedalus window. Built-in terminals need no separate multiplexer.
-- **Choose how to work.** Browse a tree, compare terminal previews or attach and
-  type in place. Tree, Tiles, Wall, Cube and Focus share the same inventory.
+- **Watch several terminals at once.** [Desk](docs/TUI.md#desk) opens by default.
+  Activity circles show which workspaces need attention. Local Herdr panes fit
+  their space before you click when their direct attachment slots are free.
+  Click a pane to type or switch to Tree to browse the full inventory.
 - **Arrange your workspace.** Press F4 for [Tetris](docs/TUI.md#tetris-and-herdr-popup).
   Resize or swap panes, compare two workspaces, or press F11 to enlarge a pane.
 - **Review a project.** F6 shows Git changes, path staging, local commits and isolated worktrees.
@@ -125,11 +127,12 @@ arbitrary shells cannot be adopted into a new PTY.
 
 | Layout | Purpose |
 | --- | --- |
+| Desk | Watch the current tab, switch numbered workspaces and open a shell with **+**. |
 | Tree | Browse backends, workspaces, tabs and panes in their hierarchy. |
 | Tiles | Work within one workspace, with a large selected terminal and companion previews. |
 | Wall | Scan activity across workspaces and inspect a selected terminal. |
 | Cube | Rotate terminals within a workspace, resize the front face and attach in place. |
-| Focus | Keep a terminal and its native split layout beside the workspace tree. |
+| Tetris | Arrange, resize and swap panes across the workspace. |
 
 | Tree | Tiles |
 | --- | --- |

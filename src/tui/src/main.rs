@@ -1,6 +1,7 @@
 mod backdrop;
 mod clipboard;
 mod context_menu;
+mod desk_observers;
 mod embed;
 mod graphics;
 mod harness_icons;
@@ -60,6 +61,7 @@ impl PendingRequest {
     }
     fn send(self, ui: &mut Ui, host: &mut Host) -> io::Result<()> {
         ui.begin_request(is_action(&self.value), self.navigation_revision);
+        ui.opening_workspace = self.value["action"] == "project.home-shell";
         host.send(self.value)?;
         ui.busy = true;
         Ok(())
@@ -95,7 +97,8 @@ impl Drop for Host {
         let _ = self.child.wait();
     }
 }
-fn parse_args(args: Vec<String>) -> io::Result<(bool, Vec<String>)> {
+fn parse_args(args: Vec<String>) -> io::Result<(bool, bool, Vec<String>)> {
+    let mut restore = false;
     let mut setup = false;
     let mut backend = Vec::new();
     let mut args = args.into_iter();
@@ -103,6 +106,7 @@ fn parse_args(args: Vec<String>) -> io::Result<(bool, Vec<String>)> {
         match arg.as_str() {
             "tui" | "popup" => {}
             "setup" => setup = true,
+            "--restore-view" => restore = true,
             "--demo" => backend.push(arg),
             "--config-dir" => {
                 backend.push(arg);
@@ -118,7 +122,7 @@ fn parse_args(args: Vec<String>) -> io::Result<(bool, Vec<String>)> {
             }
         }
     }
-    Ok((setup, backend))
+    Ok((setup, restore, backend))
 }
 
 /// What the main loop does after an input event.
@@ -388,13 +392,13 @@ fn main() -> io::Result<()> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F2 actions, F3 focus, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch layouts; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
+            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F10 Desk, n new workspace, + new tab in Desk, --restore-view starts the previous layout. F2 actions, F11 fullscreen, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch Desk / Tree; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
     }
     let remote = daedalus_tui::app::remote::take_options(&mut args).map_err(io::Error::other)?;
-    let (mut setup, backend_args) = parse_args(args)?;
+    let (mut setup, restore_view, backend_args) = parse_args(args)?;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other(
             "Interactive terminal required; use daedalus inventory --json for scripts",
@@ -497,11 +501,15 @@ fn main() -> io::Result<()> {
     } else {
         HerdrMenuGuard::engage()
     };
+    let mut dirty = true;
+    let mut last_draw = Instant::now();
+    let mut focused = true;
     let result = (|| -> io::Result<()> {
         'ui: loop {
             loop {
                 match rx.try_recv() {
                     Ok(value) => {
+                        dirty = true;
                         if value["version"] != PROTOCOL {
                             return Err(io::Error::other("Unsupported backend protocol"));
                         }
@@ -509,7 +517,19 @@ fn main() -> io::Result<()> {
                             "state" => {
                                 let state: Snapshot =
                                     serde_json::from_value(value).map_err(io::Error::other)?;
+                                let start_desk = !inventory
+                                    && !restore_view
+                                    && !popup
+                                    && ui.request_navigation_is_current();
+                                let selected =
+                                    start_desk.then(|| state.workspace.apply.selected.clone());
                                 apply_state(&mut ui, state);
+                                if let Some(selected) = selected {
+                                    ui.set_view(View::Desk);
+                                    if !selected.is_empty() {
+                                        ui.reveal(&selected);
+                                    }
+                                }
                                 let automatic = !ui.snapshot.demo
                                     && std::env::var("DAEDALUS_UPDATE_CHECK")
                                         .ok()
@@ -541,11 +561,17 @@ fn main() -> io::Result<()> {
                             "attach" => open_embed(&mut ui, &value["plan"]),
                             "previews" => {
                                 ui.preview_pending = false;
+                                if ui.preview_from_desk != (ui.view == View::Desk) {
+                                    ui.last_preview = None;
+                                    ui.preview_sent.clear();
+                                    continue;
+                                }
                                 for item in value["items"].as_array().into_iter().flatten() {
-                                    let field = |k: &str| item[k].as_str().unwrap_or("").to_owned();
+                                    let field = |k: &str| item[k].as_str().unwrap_or("");
+                                    desk_observers::sync(&mut ui, field("id"), item);
                                     ui.previews.insert(
-                                        field("id"),
-                                        Preview::new(&field("text"), &field("error")),
+                                        field("id").to_owned(),
+                                        Preview::new(field("text"), field("error")),
                                     );
                                 }
                             }
@@ -561,6 +587,9 @@ fn main() -> io::Result<()> {
                                 suspended = false;
                             }
                             "error" => {
+                                if ui.preview_pending {
+                                    ui.observers.clear();
+                                }
                                 ui.busy = false;
                                 ui.finish_request();
                                 ui.preview_pending = false;
@@ -580,18 +609,21 @@ fn main() -> io::Result<()> {
                 }
             }
             if suspended {
+                ui.observers.clear();
                 thread::sleep(Duration::from_millis(ui.settings.suspended_poll_ms));
                 continue;
             }
             if let Some(embed) = ui.embed.as_mut() {
-                embed.pump();
+                dirty |= embed.pump();
             }
+            dirty |= desk_observers::pump(&mut ui);
             if ui
                 .splash
                 .as_mut()
                 .is_some_and(|s| !s.advance(ui.theme.animated()))
             {
                 end_splash(&mut ui);
+                dirty = true;
             }
             // Setup, asked for or on a first run, opens a question, and a
             // question ends the splash at once; so it waits for the splash.
@@ -634,17 +666,25 @@ fn main() -> io::Result<()> {
                 && ui.saver.due(ui.theme.screensaver, Instant::now())
             {
                 ui.saver.since = Some(Instant::now());
+                dirty = true;
             }
-            terminal.draw(|f| {
-                view::draw(f, &mut ui);
-                let area = f.area();
-                updater.draw(f, area, &ui.theme);
-                if updater.visible() {
-                    ui.harness_logo_targets.get_mut().clear();
-                }
-            })?;
-            show_picture(&mut ui, &mut io::stdout())?;
-            harness_icons::show(&mut ui, &mut io::stdout())?;
+            // Input polling and stream draining are independent of painting.
+            // Idle clocks need one update per second, even in a live pane.
+            if dirty || updater.visible() || needs_frame(&ui, focused, last_draw.elapsed()) {
+                terminal.draw(|f| {
+                    view::draw(f, &mut ui);
+                    let area = f.area();
+                    updater.draw(f, area, &ui.theme);
+                    if updater.visible() {
+                        ui.harness_logo_targets.get_mut().clear();
+                    }
+                })?;
+                desk_observers::prune(&mut ui);
+                show_picture(&mut ui, &mut io::stdout())?;
+                harness_icons::show(&mut ui, &mut io::stdout())?;
+                last_draw = Instant::now();
+                dirty = false;
+            }
             // Drain ready input before repainting. Mouse motion and fast typing
             // must not queue one full rendering interval per event.
             let mut input_started: Option<Instant> = None;
@@ -666,11 +706,20 @@ fn main() -> io::Result<()> {
                     ui.last_selected = id;
                 }
                 let event = event::read()?;
+                dirty = true;
+                match event {
+                    Event::FocusLost => focused = false,
+                    Event::FocusGained | Event::Key(_) | Event::Paste(_) | Event::Mouse(_) => {
+                        focused = true
+                    }
+                    _ => {}
+                }
                 if ui.splash.is_some() && skips_splash(&event) {
                     end_splash(&mut ui);
                     continue;
                 }
                 if matches!(event, Event::Resize(..)) {
+                    ui.last_preview = None;
                     map::cancel(&mut ui);
                     ui.pane_resize = None;
                     ui.dragging = None;
@@ -791,14 +840,9 @@ fn main() -> io::Result<()> {
                 host.send(json!({"op":"view","view":view_state(&ui)}))?;
             }
             if queued.is_none() && previews_due(&ui) {
-                host.send(json!({
-                    "op":"previews",
-                    "nodes":ui.preview_targets,
-                    "rows":ui.preview_rows.saturating_add(ui.preview_offsets.values().copied().max().unwrap_or(0)).min(200),
-                }))?;
+                host.send(next_preview_batch(&mut ui))?;
                 ui.preview_pending = true;
                 ui.last_preview = Some(Instant::now());
-                ui.preview_sent = ui.preview_targets.clone();
             }
             if !ui.busy
                 && !ui.preview_pending
@@ -838,9 +882,39 @@ fn main() -> io::Result<()> {
 /// Bounded preview reads: terminals on screen only (tiles, the Tree's
 /// Details panel, or the other terminals of a tab in Focus), while nothing
 /// else is pending.
+fn next_preview_batch(ui: &mut Ui) -> Value {
+    // Keep requests within the backend limit even on very large split tabs.
+    // A changed target list invalidates any partially sent batch.
+    use daedalus_tui::app::backend::PREVIEW_LIMIT;
+    // A Tree preview of the first pane is a complete request. It cannot
+    // be treated as the beginning of a later Desk batch for the same tab.
+    if ui.preview_sent != ui.preview_targets || ui.preview_from_desk != (ui.view == View::Desk) {
+        ui.preview_next = 0;
+        ui.preview_sent.clone_from(&ui.preview_targets);
+    }
+    ui.preview_from_desk = ui.view == View::Desk;
+    let start = ui.preview_next;
+    let nodes = &ui.preview_targets[start..(start + PREVIEW_LIMIT).min(ui.preview_targets.len())];
+    let offset = nodes
+        .iter()
+        .filter_map(|id| ui.preview_offsets.get(id))
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let end = start + nodes.len();
+    ui.preview_next = if end < ui.preview_targets.len() {
+        end
+    } else {
+        0
+    };
+    json!({"op":"previews","desk":ui.view==View::Desk,"history":offset>0,"nodes":nodes,"rows":ui.preview_rows.saturating_add(offset).min(200)})
+}
+
 fn previews_due(ui: &Ui) -> bool {
     let since = ui.last_preview.map(|t| t.elapsed());
-    let changed = ui.preview_targets != ui.preview_sent;
+    let changed = ui.preview_next > 0
+        || ui.preview_targets != ui.preview_sent
+        || ui.preview_from_desk != (ui.view == View::Desk);
     ui.page == WORKSPACES
         && ui.saver.since.is_none()
         && ui.dialog.is_none()
@@ -863,8 +937,9 @@ fn view_state(ui: &Ui) -> Value {
     } else {
         ui.selected_terminal().unwrap_or_default()
     };
+    let layout = ui.fullscreen_from.unwrap_or(ui.view);
     json!({
-        "mode": ui.view.name(),
+        "mode": if layout == View::Desk {ui.saved_layout.name()} else {layout.name()},
         "selected": selected,
         "sizes": ui.sizes,
         "map": ui.map.cards,
@@ -896,7 +971,12 @@ fn switch(on: bool) -> &'static str {
 fn terminal_request(ui: &Ui, action: &str, node: &str) -> Value {
     let mut request =
         json!({"op":"action","page":WORKSPACES,"action":action,"node":node,"view":view_state(ui)});
-    if node.is_empty() && matches!(action, "project.review" | "workspace.orchestrate") {
+    if node.is_empty()
+        && matches!(
+            action,
+            "project.home-shell" | "project.review" | "workspace.orchestrate"
+        )
+    {
         request.as_object_mut().unwrap().remove("node");
     }
     request
@@ -927,7 +1007,23 @@ fn apply_state(ui: &mut Ui, mut state: Snapshot) {
     if ui.page != WORKSPACES {
         leave_focus(ui);
     }
+    // Creation replies include the saved backend layout. The workspace
+    // button belongs to Desk and should only select the new shell.
+    let created = ui.opening_workspace
+        && navigation_current
+        && ui.view == View::Desk
+        && !state.workspace.apply.selected.is_empty();
+    let target = created.then(|| {
+        state.workspace.apply.mode.clear();
+        ui.filter.clear();
+        ui.searching = false;
+        ui.pinned_only = false;
+        std::mem::take(&mut state.workspace.apply.selected)
+    });
     ui.update(state);
+    if let Some(id) = target {
+        ui.reveal(&id);
+    }
     if ui.popup_start && !ui.snapshot.tree.is_empty() {
         ui.popup_start = false;
         ui.view = View::Map;
@@ -971,9 +1067,7 @@ fn open_embed(ui: &mut Ui, plan: &Value) {
     // The trusted client connection owns this route, never a backend-provided
     // host or a previous environment's local executable path.
     plan.remote = ui.remote.clone();
-    if let Some(mut old) = ui.embed.take() {
-        old.detach();
-    }
+    ui.release_input();
     ui.inline_screen = None;
     let (cols, rows) = crossterm::terminal::size().unwrap_or((120, 40));
     // The optional agent identity strip is outside the terminal viewport.
@@ -989,17 +1083,29 @@ fn open_embed(ui: &mut Ui, plan: &Value) {
     };
     let node = plan.node.clone();
     let control = plan.mode == "control";
-    match Embed::start(plan, rows, cols) {
-        Ok(embed) => {
-            let inline = ui.page == WORKSPACES && ui.view.grid();
-            if !inline {
-                if ui.view != View::Focus {
-                    ui.previous = ui.view;
-                }
-                ui.view = View::Focus;
+    let (rows, cols) = if ui.view == View::Desk {
+        ui.desk_sizes.get(&node).copied().unwrap_or((rows, cols))
+    } else {
+        (rows, cols)
+    };
+    let stream = match ui.observers.remove(&node) {
+        Some(mut observer) if observer.plan.node == node => {
+            if observer.activate_preview(&plan) {
+                Ok(observer)
+            } else {
+                drop(observer);
+                Embed::start(plan, rows, cols)
             }
+        }
+        _ => Embed::start(plan, rows, cols),
+    };
+    match stream {
+        Ok(embed) => {
             ui.page = WORKSPACES;
-            if inline {
+            if ui.view != View::Focus {
+                if !ui.view.grid() {
+                    ui.set_view(View::Desk);
+                }
                 ui.reveal(&node);
             }
             ui.paged_at = Some(Instant::now());
@@ -1035,14 +1141,14 @@ fn close_focus(ui: &mut Ui) {
     ui.pane_resize = None;
     ui.fullscreen_from = None;
     ui.zoomed = false;
-    if let Some(mut embed) = ui.embed.take() {
-        embed.detach();
+    if ui.embed.is_some() {
+        ui.release_input();
         ui.status = "Detached. The terminal keeps running.".into();
         ui.status_error = false;
     }
     if ui.view == View::Focus {
         ui.view = if ui.previous == View::Focus {
-            View::Tiles
+            View::Desk
         } else {
             ui.previous
         };
@@ -1300,7 +1406,7 @@ fn prefix_command(ui: &mut Ui, key: KeyEvent) -> Step {
             return workspace_key(ui, key).unwrap_or(Step::Continue);
         }
         if matches!(key.code, KeyCode::Char('z' | 'Z')) {
-            return switch_view(ui, View::Focus);
+            return toggle_fullscreen(ui);
         }
     }
     if let Some(step) = focus_resize_key(ui, key) {
@@ -1414,16 +1520,7 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
                 context_menu::open_selected(ui);
                 return Step::Continue;
             }
-            KeyCode::F(3) => {
-                return switch_view(
-                    ui,
-                    if ui.view == View::Focus {
-                        ui.previous
-                    } else {
-                        View::Focus
-                    },
-                );
-            }
+            KeyCode::F(3) if ui.page == WORKSPACES => return toggle_fullscreen(ui),
             KeyCode::F(4) => {
                 if ui.page != WORKSPACES {
                     let selected = ui.last_selected.clone();
@@ -1433,6 +1530,12 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
                     }
                 }
                 return switch_view(ui, View::Map);
+            }
+            KeyCode::F(10) => {
+                if ui.page != WORKSPACES {
+                    ui.navigate(WORKSPACES);
+                }
+                return switch_view(ui, View::Desk);
             }
             KeyCode::F(5) => return quick_action(ui, "checkpoint.quick"),
             KeyCode::F(6) => {
@@ -1669,11 +1772,27 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
         return Step::Continue;
     }
     if ui.page == WORKSPACES && !key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::ALT {
+            return switch_view(ui, View::Cube);
+        }
         if key.code == KeyCode::Char('W') {
             return wall_preset(ui, "wall.all");
         }
         if key.code == KeyCode::Char('B') {
             return wall_preset(ui, "wall.working");
+        }
+    }
+    if ui.page == WORKSPACES && ui.view == View::Desk && key.modifiers == KeyModifiers::ALT {
+        match key.code {
+            KeyCode::Left | KeyCode::Right => {
+                ui.rail.right = key.code == KeyCode::Right;
+                return Step::Continue;
+            }
+            KeyCode::Char(d @ '1'..='9') => {
+                view::desk::jump(ui, d as usize - '0' as usize);
+                return Step::Continue;
+            }
+            _ => {}
         }
     }
     let pages = ui.page_count();
@@ -1914,20 +2033,15 @@ fn workspace_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
                 json!({"op":"action","page":WORKSPACES,"action":"project.new"}),
             ));
         }
-        KeyCode::Char(c @ ('[' | ']')) if plain => {
-            let i = View::ALL.iter().position(|v| *v == ui.view).unwrap_or(0) as isize;
-            let step = if c == ']' { 1 } else { -1 };
-            let target = View::ALL[(i + step).rem_euclid(View::ALL.len() as isize) as usize];
-            return Some(switch_view(ui, target));
-        }
-        KeyCode::Char('z') if plain => {
-            let target = if ui.view == View::Focus {
-                ui.previous
+        KeyCode::Char('[' | ']') if plain => {
+            let target = if ui.view == View::Desk {
+                View::Tree
             } else {
-                View::Focus
+                View::Desk
             };
             return Some(switch_view(ui, target));
         }
+        KeyCode::Char('z') if plain => return Some(toggle_fullscreen(ui)),
         KeyCode::Char('P') if ui.view.grid() => {
             ui.working_only = false;
             ui.pinned_only = !ui.pinned_only;
@@ -2000,6 +2114,24 @@ fn workspace_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
     }
     match ui.view {
         View::Tree => None,
+        View::Desk => {
+            match key.code {
+                KeyCode::Char('+') if plain => return Some(quick_action(ui, "terminal.new-tab")),
+                KeyCode::Enter => return Some(quick_action(ui, "terminal.attach")),
+                KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down => {
+                    let delta = if matches!(key.code, KeyCode::Left | KeyCode::Up) {
+                        -1
+                    } else {
+                        1
+                    };
+                    view::desk::cycle(ui, matches!(key.code, KeyCode::Up | KeyCode::Down), delta);
+                }
+                KeyCode::PageUp => ui.move_tile(-1),
+                KeyCode::PageDown => ui.move_tile(1),
+                _ => return None,
+            }
+            Some(Step::Continue)
+        }
         View::Tiles | View::Wall | View::Cube | View::Map => {
             let row = ui.tile_columns.max(1) as isize;
             if matches!(ui.view, View::Tiles | View::Wall)
@@ -2057,7 +2189,7 @@ fn workspace_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
                 KeyCode::Enter => {
                     return Some(match ui.selected_terminal() {
                         Some(node) => Step::Send(terminal_request(ui, &node, &node)),
-                        None => switch_view(ui, View::Focus),
+                        None => toggle_fullscreen(ui),
                     });
                 }
                 _ => return None,
@@ -2574,6 +2706,12 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
         }
         return Step::Continue;
     }
+    if ui.page == WORKSPACES
+        && ui.view == View::Desk
+        && (ui.rail.mouse(mouse) || view::desk::scroll(ui, mouse))
+    {
+        return Step::Continue;
+    }
     if let Some(step) = focus_resize_mouse(ui, mouse) {
         return step;
     }
@@ -2665,9 +2803,21 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
                     return Step::Continue;
                 }
                 return match action.as_str() {
+                    "project.home-shell" => {
+                        let node = ui.selected_terminal().unwrap_or_default();
+                        Step::Send(terminal_request(ui, &action, &node))
+                    }
                     "wall.all" | "wall.working" | "wall.pinned" => wall_preset(ui, &action),
                     "detach" => {
                         close_focus(ui);
+                        Step::Continue
+                    }
+                    "desk.side" => {
+                        ui.rail.right = !ui.rail.right;
+                        Step::Continue
+                    }
+                    "desk.list" => {
+                        ui.rail.panes = !ui.rail.panes;
                         Step::Continue
                     }
                     "sidebar" => {
@@ -2696,7 +2846,14 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
                 // Another terminal of the tab shown in Focus: move to it.
                 let id = id.clone();
                 if ui.view.grid() {
+                    ui.desk_scope = None;
                     ui.reveal(&id);
+                    if ui.selected_terminal().as_deref() != Some(id.as_str()) {
+                        ui.status =
+                            "Pane unavailable or filtered out. Clear the filter or refresh.".into();
+                        ui.status_error = true;
+                        return Step::Continue;
+                    }
                     return quick_action(ui, "terminal.attach");
                 }
                 let current = ui.terminal_node(&ui.focus_target).map(|n| n.id.clone());
@@ -2722,6 +2879,15 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
                 }
             } else if let Some((_, id)) = ui.tree_hits.iter().find(|(r, _)| r.contains(p)).cloned()
             {
+                if ui.view == View::Desk {
+                    ui.reveal(&id);
+                    ui.desk_scope = ui
+                        .desk_scopes
+                        .iter()
+                        .find(|(rect, _)| rect.contains(p))
+                        .map(|(_, scope)| scope.clone());
+                    return Step::Continue;
+                }
                 if !ui.select_id(&id) {
                     ui.status = "This tree row changed. Refresh and select it again.".into();
                     ui.status_error = true;
@@ -2846,7 +3012,9 @@ fn pane_resize_request(
     )
 }
 fn focus_resize_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
-    if ui.page != WORKSPACES || ui.view != View::Focus || !key.modifiers.contains(KeyModifiers::ALT)
+    if ui.page != WORKSPACES
+        || !matches!(ui.view, View::Desk | View::Focus)
+        || !key.modifiers.contains(KeyModifiers::ALT)
     {
         return None;
     }
@@ -2858,7 +3026,7 @@ fn focus_resize_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
         _ => return None,
     };
     let current = ui
-        .terminal_node(&ui.focus_target)
+        .terminal_node(&ui.selected_terminal().unwrap_or_default())
         .map(|node| node.id.clone())
         .unwrap_or_default();
     if ui
@@ -2893,7 +3061,8 @@ fn focus_resize_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
     Some(pane_resize_request(ui, divider, layout, delta))
 }
 fn focus_resize_mouse(ui: &mut Ui, mouse: MouseEvent) -> Option<Step> {
-    if ui.page != WORKSPACES || ui.view != View::Focus || ui.dialog.is_some() {
+    if ui.page != WORKSPACES || !matches!(ui.view, View::Focus | View::Desk) || ui.dialog.is_some()
+    {
         return None;
     }
     let point = ratatui::layout::Position::new(mouse.column, mouse.row);
@@ -3013,6 +3182,7 @@ fn resize_key(ui: &mut Ui, key: KeyEvent) -> bool {
         KeyCode::Right if alt => (Split::Details, -5),
         KeyCode::Char('+') if tiles => (Split::Tiles, 25),
         KeyCode::Char('-' | '_') if tiles => (Split::Tiles, -25),
+        KeyCode::Char('+') if ui.page == WORKSPACES && ui.view == View::Desk => return false,
         KeyCode::Char('+') => (Split::Screen, 5),
         KeyCode::Char('-' | '_') => (Split::Screen, -5),
         KeyCode::Down if alt => (Split::Screen, 5),
@@ -3111,6 +3281,7 @@ fn may_rest(ui: &Ui) -> bool {
         && ui.embed.is_none()
         && !ui.searching
         && ui.dragging.is_none()
+        && !(ui.view == View::Desk && ui.page == WORKSPACES && ui.rail.dragging())
 }
 
 /// Deliberate keys, clicks, scrolls or paste restart the idle wait. True
@@ -3162,6 +3333,10 @@ fn show_picture(ui: &mut Ui, out: &mut impl Write) -> io::Result<()> {
 
 /// Fold the sidebar to its icon rail, or open it at its previous width.
 fn toggle_sidebar(ui: &mut Ui) {
+    if ui.page == WORKSPACES && ui.view == View::Desk {
+        ui.rail.toggle();
+        return;
+    }
     if ui.sizes.sidebar > 0 {
         ui.sidebar_open = ui.sizes.sidebar;
         ui.sizes.sidebar = 0;
@@ -3352,7 +3527,7 @@ fn jump_to(ui: &mut Ui, id: &str) -> Step {
     }
     ui.last_preview = None;
     if again {
-        return switch_view(ui, View::Focus);
+        return toggle_fullscreen(ui);
     }
     Step::Continue
 }
@@ -3394,6 +3569,31 @@ fn end_splash(ui: &mut Ui) {
 }
 
 /// Redraw quickly only while something moves; idle frames stay cheap.
+fn needs_frame(ui: &Ui, focused: bool, elapsed: Duration) -> bool {
+    if !focused {
+        return false;
+    }
+    if elapsed >= Duration::from_secs(1) {
+        return true;
+    }
+    if !ui.theme.animated() {
+        return false;
+    }
+    if let Some(start) = ui.saver.since {
+        // Keep the intro smooth, then avoid full-screen redraws at 20 Hz all night.
+        return start.elapsed() < Duration::from_secs(3) || elapsed >= Duration::from_millis(200);
+    }
+    let recent = |instant: Option<Instant>| {
+        instant
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(ui.settings.animation_window_ms))
+    };
+    ui.splash.is_some()
+        || ui.busy
+        || recent(ui.moved_at)
+        || recent(ui.paged_at)
+        || ui.options.as_ref().is_some_and(|menu| recent(menu.moved))
+}
+
 fn frame_interval(ui: &Ui) -> Duration {
     let recent = |at: Option<Instant>| {
         at.is_some_and(|t| t.elapsed() < Duration::from_millis(ui.settings.animation_window_ms))
@@ -3405,6 +3605,8 @@ fn frame_interval(ui: &Ui) -> Duration {
     {
         // A streaming terminal redraws as its output arrives.
         Duration::from_millis(ui.settings.live_frame_ms)
+    } else if !ui.observers.is_empty() {
+        Duration::from_millis(ui.settings.live_frame_ms.max(50))
     } else if ui.splash.is_some() && ui.theme.animated() {
         Duration::from_millis(ui.settings.animation_frame_ms)
     } else if ui.saver.since.is_some() {
@@ -3504,6 +3706,206 @@ mod cli_tests {
             });
         }
         ui
+    }
+    #[test]
+    fn idle_paint_is_independent_of_polling_and_animations() {
+        let mut ui = Ui::default();
+        ui.theme.reduced_motion = false;
+        assert!(!needs_frame(&ui, true, Duration::from_millis(100)));
+        assert!(needs_frame(&ui, true, Duration::from_secs(1)));
+        ui.moved_at = Some(Instant::now());
+        assert!(needs_frame(&ui, true, Duration::ZERO));
+        assert!(!needs_frame(&ui, false, Duration::from_secs(3)));
+        ui.theme.reduced_motion = true;
+        assert!(!needs_frame(&ui, true, Duration::ZERO));
+    }
+
+    #[test]
+    fn desk_refreshes_an_unselected_pane_without_native_geometry_or_clicks() {
+        let mut ui = scope_tree();
+        ui.snapshot.tree[5].parent = "tab-a".into();
+        ui.set_view(View::Desk);
+        ui.reveal("pane-a");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        assert_eq!(ui.preview_targets, ["pane-a", "pane-b"]);
+        assert!(ui.pane_dividers.is_empty());
+        assert!(ui.view_hits.iter().any(|(_, view)| *view == View::Tree));
+        for marker in ["FIRST", "NEXT"] {
+            let text = format!(
+                "{}\x1b[32m{marker}\x1b[0m\n{}",
+                "x".repeat(132),
+                "\n".repeat(48)
+            );
+            ui.previews.insert("pane-b".into(), Preview::new(&text, ""));
+            terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+            let buf = terminal.backend().buffer();
+            let rect = ui
+                .pane_hits
+                .iter()
+                .find(|(_, id)| id == "pane-b")
+                .unwrap()
+                .0;
+            assert!((rect.y..rect.bottom()).any(|y| {
+                (rect.x..rect.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains(marker)
+            }));
+            assert_eq!(ui.selected_terminal().as_deref(), Some("pane-a"));
+        }
+    }
+
+    #[test]
+    fn desk_renders_two_independent_live_screens_and_releases_hidden_observers() {
+        let mut ui = scope_tree();
+        ui.snapshot.demo = false;
+        ui.snapshot.tree[5].parent = "tab-a".into();
+        ui.set_view(View::Desk);
+        ui.reveal("pane-a");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        for id in ["pane-a", "pane-b"] {
+            let plan = Plan {
+                adapter: "herdr-session".into(),
+                mode: "observe".into(),
+                node: id.into(),
+                argv: idle_stream_argv(),
+                ..Default::default()
+            };
+            let mut observer = Embed::start(plan, 37, 64).unwrap();
+            observer.preview_access = Some(
+                daedalus_tui::app::pane_access::PreviewAccess::new(
+                    &daedalus_tui::core::identity::TerminalId {
+                        backend: daedalus_tui::core::identity::Backend::Herdr,
+                        endpoint: "fixture".into(),
+                        pane: id.into(),
+                        generation: "term_fixture".into(),
+                    },
+                )
+                .unwrap(),
+            );
+            observer.phase = embed::Phase::Live;
+            observer
+                .parser
+                .process(format!("\x1b[2J\x1b[1;1H{id}\x1b[4;6Hfirst").as_bytes());
+            ui.observers.insert(id.into(), observer);
+            ui.previews.insert(id.into(), Preview::new("OUTDATED", ""));
+        }
+        for content in ["first", "later"] {
+            terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+            desk_observers::prune(&mut ui);
+            assert_eq!(ui.observers.len(), 2);
+            assert!(ui.embed.is_none());
+            assert_eq!(ui.selected_terminal().as_deref(), Some("pane-a"));
+            let buf = terminal.backend().buffer();
+            for (r, id) in &ui.pane_hits {
+                assert_eq!(ui.observers[id].viewport, (r.height - 2, r.width - 2));
+                let row = |y| {
+                    (r.x + 1..r.right() - 1)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                };
+                assert!(row(r.y + 1).starts_with(id));
+                assert!(row(r.y + 4).starts_with(&format!("     {content}")));
+            }
+            for observer in ui.observers.values_mut() {
+                observer.parser.process(b"\x1b[4;6Hlater");
+            }
+        }
+        ui.set_view(View::Tree);
+        desk_observers::prune(&mut ui);
+        assert!(ui.observers.is_empty());
+    }
+    #[test]
+    fn empty_desk_requests_a_home_shell_without_a_nonexistent_pane() {
+        let mut ui = scope_tree();
+        ui.snapshot.tree.clear();
+        ui.set_view(View::Desk);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        let rect = ui
+            .quick_hits
+            .iter()
+            .find(|(_, id)| id == "project.home-shell")
+            .unwrap()
+            .0;
+        let Step::Send(req) = mouse_event(
+            &mut ui,
+            MouseEvent {
+                kind: MouseEventKind::Down(event::MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        ) else {
+            panic!("missing shell request")
+        };
+        assert_eq!(req["action"], "project.home-shell");
+        assert!(req.get("node").is_none());
+    }
+    #[test]
+    fn desk_plus_buttons_target_the_displayed_workspace_and_pane() {
+        let mut ui = scope_tree();
+        ui.set_view(View::Desk);
+        ui.reveal("pane-b");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        assert_eq!(ui.preview_targets, ["pane-b"]);
+        assert_eq!(view_state(&ui)["mode"], "tree");
+        let click = |r: ratatui::layout::Rect, button| MouseEvent {
+            kind: MouseEventKind::Down(button),
+            column: r.x + 1,
+            row: r.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        for action in ["project.home-shell", "terminal.new-tab"] {
+            let rect = ui.quick_hits.iter().find(|(_, id)| id == action).unwrap().0;
+            let Step::Send(req) = mouse_event(&mut ui, click(rect, event::MouseButton::Left))
+            else {
+                panic!("missing request: {action}")
+            };
+            assert_eq!(req["action"], action);
+            assert_eq!(req["node"], "pane-b");
+            if action == "project.home-shell" {
+                let last = ui
+                    .desk_scopes
+                    .iter()
+                    .find(|(_, id)| id == "workspace-b")
+                    .unwrap()
+                    .0;
+                assert_eq!(rect.y, last.bottom());
+                assert_eq!(terminal.backend().buffer()[(rect.x, rect.y)].symbol(), "+");
+            }
+        }
+        let pane = ui.pane_hits[0].0;
+        let Step::Send(req) = mouse_event(&mut ui, click(pane, event::MouseButton::Left)) else {
+            panic!("expected attach");
+        };
+        assert_eq!(req["action"], "terminal.attach");
+        assert_eq!(req["node"], "pane-b");
+        ui.pane_hits[0].1 = "stale".into();
+        assert!(matches!(
+            mouse_event(&mut ui, click(pane, event::MouseButton::Left)),
+            Step::Continue
+        ));
+        ui.pane_hits[0].1 = "pane-b".into();
+        mouse_event(&mut ui, click(pane, event::MouseButton::Right));
+        assert_eq!(ui.context.as_ref().unwrap().target, "pane-b");
+        ui.context = None;
+        let space = ui
+            .tree_hits
+            .iter()
+            .find(|(_, id)| id == "pane-a")
+            .unwrap()
+            .0;
+        mouse_event(&mut ui, click(space, event::MouseButton::Left));
+        assert_eq!(ui.selected_terminal().as_deref(), Some("pane-a"));
+        ui.reset_hit_regions();
+        assert!(ui.tree_hits.is_empty() && ui.quick_hits.is_empty());
     }
     #[test]
     fn tree_groups_open_the_correct_map_by_f4_or_ctrl_enter_and_empty_groups_do_not_jump() {
@@ -3761,7 +4163,7 @@ mod cli_tests {
             reply.workspace.apply.mode = "tiles".into();
             apply_state(&mut ui, reply);
             assert_eq!(ui.page, if action { 5 } else { COMMANDS });
-            assert_eq!(ui.view, View::Tiles);
+            assert_eq!(ui.view, View::Desk);
             assert!(!ui.action_pending && !ui.busy);
         }
     }
@@ -4529,7 +4931,7 @@ mod cli_tests {
             .map(|c| c.symbol())
             .collect();
         assert!(text.contains("Discovering terminals and agents"));
-        assert!(!text.contains("Tiles"));
+        assert!(!text.contains("Desk"));
         // A key or a click skips it and is not passed on.
         let key = Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
         assert!(skips_splash(&key));
@@ -4544,7 +4946,7 @@ mod cli_tests {
             .iter()
             .map(|c| c.symbol())
             .collect();
-        assert!(text.contains("Tiles"));
+        assert!(text.contains("Desk"));
     }
     #[test]
     fn the_screensaver_waits_for_idle_time_and_any_input_wakes_it() {
@@ -5014,28 +5416,19 @@ mod cli_tests {
         assert_eq!(mode, daedalus_tui::core::layouts::ViewMode::Cube);
     }
     #[test]
-    fn views_cycle_and_focus_starts_read_only_on_the_exact_terminal() {
+    fn desk_tree_cycle_and_fullscreen_preserve_the_exact_terminal() {
         let mut ui = workspace();
         assert!(ui.select_id("a"));
         assert!(press(&mut ui, KeyCode::Char(']')).is_none());
-        assert_eq!(ui.view, View::Tiles);
-        assert_eq!(ui.tiles()[ui.tile].id, "a");
-        // Enter opens the terminal's menu, as in Tree.
-        let menu = press(&mut ui, KeyCode::Enter).unwrap();
-        assert_eq!(
-            (menu["action"].as_str(), menu["node"].as_str()),
-            (Some("a"), Some("a"))
-        );
-        assert_eq!(ui.view, View::Tiles);
+        assert_eq!(ui.view, View::Desk);
         let request = press(&mut ui, KeyCode::Char('z')).unwrap();
-        assert_eq!(ui.view, View::Focus);
+        assert_eq!(ui.fullscreen_from, Some(View::Desk));
         assert_eq!(request["action"], "terminal.watch");
         assert_eq!(request["node"], "a");
-        assert_eq!(request["view"]["mode"], "focus");
-        // Esc leaves Focus for the view it came from, on the same terminal.
+        assert_eq!(request["view"]["mode"], "tree");
         assert!(press(&mut ui, KeyCode::Esc).is_none());
-        assert_eq!(ui.view, View::Tiles);
-        assert_eq!(ui.tiles()[ui.tile].id, "a");
+        assert_eq!(ui.view, View::Desk);
+        assert_eq!(ui.selected_terminal().as_deref(), Some("a"));
         assert!(press(&mut ui, KeyCode::Char('[')).is_none());
         assert_eq!(ui.view, View::Tree);
         assert_eq!(ui.selected_row().unwrap().id, "a");
@@ -5060,11 +5453,10 @@ mod cli_tests {
         assert!(ui.sizes_changed.is_some());
         assert_eq!(view_state(&ui)["order"], "layout");
         assert_eq!(view_state(&ui)["mode"], "wall");
-        // The Wall sits between Tiles and Focus.
         assert!(press(&mut ui, KeyCode::Char('[')).is_none());
-        assert_eq!(ui.view, View::Tiles);
+        assert_eq!(ui.view, View::Desk);
         assert!(press(&mut ui, KeyCode::Char(']')).is_none());
-        assert_eq!(ui.view, View::Wall);
+        assert_eq!(ui.view, View::Tree);
     }
     #[test]
     fn arrows_clicks_and_z_move_around_a_split_tab_in_focus() {
@@ -5172,7 +5564,7 @@ mod cli_tests {
             !ui.busy && !ui.action_pending,
             "Attach is the completed backend response; no state frame follows"
         );
-        assert_eq!(ui.view, View::Focus);
+        assert_eq!(ui.view, View::Desk);
         ui.preview_targets = vec!["b".into()];
         assert!(
             previews_due(&ui),
@@ -5197,7 +5589,7 @@ mod cli_tests {
     #[cfg(unix)]
     #[test]
     fn live_input_keeps_each_layout_and_detaches_before_selection_changes() {
-        for layout in [View::Cube, View::Tiles, View::Wall, View::Focus] {
+        for layout in [View::Desk, View::Cube, View::Tiles, View::Wall, View::Focus] {
             let mut ui = workspace();
             ui.snapshot.workspace.pins.clear();
             ui.view = layout;
@@ -5277,6 +5669,7 @@ mod cli_tests {
                         .any(|(rect, index)| *index == ui.tile
                             && rect.contains(screen.as_position()))
                         || layout == View::Wall
+                        || (layout == View::Desk && ui.pane_hits.iter().any(|(rect, id)| id == "a" && rect.contains(screen.as_position())))
                 );
                 assert!(!text.contains("Whole tab"));
                 assert!(!ui.preview_targets.iter().any(|id| id == "a"));
@@ -5331,7 +5724,12 @@ mod cli_tests {
             assert!(ui.embed.is_some());
             if layout.grid() {
                 // A hidden input surface must not trap ordinary navigation.
-                key_event(&mut ui, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+                let next = if layout == View::Desk {
+                    KeyCode::PageDown
+                } else {
+                    KeyCode::Right
+                };
+                key_event(&mut ui, KeyEvent::new(next, KeyModifiers::NONE));
                 assert!(ui.embed.is_none(), "{layout:?} must release hidden input");
                 assert_eq!(ui.selected_terminal().as_deref(), Some("b"), "{layout:?}");
                 assert_eq!(ui.view, layout);
@@ -5394,7 +5792,7 @@ mod cli_tests {
                 &mut ui,
                 KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE),
             );
-            assert_eq!(ui.view, View::Wall);
+            assert_eq!(ui.view, View::Desk);
             assert!(ui.embed.is_none());
             assert_eq!(ui.selected_terminal().as_deref(), Some("a"));
         }
@@ -5439,6 +5837,30 @@ mod cli_tests {
         ui.settings.preview_interval_ms = 100;
         assert!(previews_due(&ui));
     }
+    #[test]
+    fn large_preview_batches_cover_every_pane_and_restart_on_tab_change() {
+        let mut ui = workspace();
+        ui.preview_targets = (0..51).map(|id| id.to_string()).collect();
+        ui.preview_rows = 10;
+        ui.preview_offsets.insert("50".into(), 12);
+        let first = next_preview_batch(&mut ui);
+        assert_eq!(first["nodes"].as_array().unwrap().len(), 48);
+        assert_eq!(first["rows"], 10);
+        let last = next_preview_batch(&mut ui);
+        assert_eq!(last["nodes"], json!(["48", "49", "50"]));
+        assert_eq!(last["rows"], 22);
+        assert_eq!(ui.preview_sent, ui.preview_targets);
+        assert_eq!(next_preview_batch(&mut ui), first);
+        ui.preview_targets = vec!["new".into()];
+        assert_eq!(next_preview_batch(&mut ui)["nodes"], json!(["new"]));
+        ui.view = View::Desk;
+        ui.preview_targets.push("neighbor".into());
+        assert_eq!(
+            next_preview_batch(&mut ui)["nodes"],
+            json!(["new", "neighbor"])
+        );
+    }
+
     #[test]
     fn previews_are_requested_only_for_on_screen_terminals_when_idle() {
         let mut ui = workspace();
@@ -5579,7 +6001,10 @@ mod cli_tests {
         let mut ui = workspace();
         ui.view = View::Tree;
         press(&mut ui, KeyCode::Char(']'));
-        assert_eq!(ui.view, View::Tiles);
+        assert_eq!(ui.view, View::Desk);
+        assert_eq!(view_state(&ui)["mode"], "tree");
+        press(&mut ui, KeyCode::Char(']'));
+        assert_eq!(ui.view, View::Tree);
         assert!(ui.sizes_changed.is_some());
     }
     fn option_key(ui: &mut Ui, code: KeyCode) {
@@ -5728,7 +6153,7 @@ mod cli_tests {
     }
     #[test]
     fn configuration_value_is_not_interpreted_as_a_subcommand() {
-        let (setup, args) =
+        let (setup, _, args) =
             parse_args(vec!["tui".into(), "--config-dir".into(), "setup".into()]).unwrap();
         assert!(!setup);
         assert_eq!(args, vec!["--config-dir", "setup"]);

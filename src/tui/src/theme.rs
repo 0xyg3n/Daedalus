@@ -520,6 +520,7 @@ pub fn icon(name: &str) -> (&'static str, &'static str) {
         "tiles" => ("▚", "#"),
         "wall" => ("⊞", "W"),
         "cube" => ("◇", "C"),
+        "desk" => ("◫", "D"),
         "tree" => ("≡", "="),
         "missing" => ("◌", "?"),
         "options" => ("⚙", "*"),

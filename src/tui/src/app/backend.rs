@@ -22,7 +22,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-const PREVIEW_LIMIT: usize = 48;
+pub const PREVIEW_LIMIT: usize = 48;
 const PREVIEW_ROWS: usize = 200;
 const PREVIEW_TEXT_BUDGET: usize = 1024 * 1024;
 const DISPLAY_LIMIT_MESSAGE: &str = "Terminal display is incomplete; increase Terminal display size limit in settings or narrow discovery scope.";
@@ -278,7 +278,10 @@ pub trait Source {
     }
     fn refresh(&mut self, config: &ControlConfig) -> Result<Observations>;
     fn preview(&mut self, terminal: &Value, rows: usize) -> Result<String>;
-    fn previews(&mut self, targets: &[Value], rows: usize) -> Vec<Result<String>> {
+    fn observer(&self, _pane: &Value) -> Option<crate::core::identity::TerminalId> {
+        None
+    }
+    fn previews(&mut self, targets: &[Value], rows: usize, _visible: bool) -> Vec<Result<String>> {
         targets
             .iter()
             .map(|pane| self.preview(pane, rows))
@@ -924,13 +927,27 @@ impl<S: Source> Backend<S> {
             items.push(json!({"id":id,"error":error}));
         }
         let mut remaining = PREVIEW_TEXT_BUDGET;
-        let mut results = self.source.previews(&targets, rows).into_iter();
-        for slot in slots {
+        let desk = request["desk"] == true;
+        let visible = desk && request["history"] != true;
+        let rows = if desk { PREVIEW_ROWS } else { rows };
+        let mut results = self.source.previews(&targets, rows, visible).into_iter();
+        // Reserve a share for every visible pane, including the last one.
+        let count = slots.len();
+        for (index, slot) in slots.into_iter().enumerate() {
             match results.next() {
                 Some(Ok(text)) if remaining > 0 => {
-                    let text = tail(&text, rows, remaining.min(192_000));
+                    let text = tail(
+                        text.trim_end(),
+                        rows,
+                        (remaining / (count - index)).min(192_000),
+                    );
                     remaining -= text.len();
                     items[slot]["text"] = json!(text);
+                    // A successful, verified read is required before offering
+                    // a local read-only stream. Never pass an executable here.
+                    if desk && let Some(id) = self.source.observer(&targets[index]) {
+                        items[slot]["observer"] = json!(id);
+                    }
                 }
                 Some(Ok(_)) => items[slot]["error"] = json!("Preview response limit reached"),
                 _ => {
@@ -3012,9 +3029,17 @@ impl Source for NativeSource {
         })
     }
     fn preview(&mut self, pane: &Value, rows: usize) -> Result<String> {
-        self.previews(std::slice::from_ref(pane), rows).remove(0)
+        self.previews(std::slice::from_ref(pane), rows, false)
+            .remove(0)
     }
-    fn previews(&mut self, targets: &[Value], rows: usize) -> Vec<Result<String>> {
+    fn observer(&self, pane: &Value) -> Option<crate::core::identity::TerminalId> {
+        use crate::core::identity::Backend;
+        let id = terminals::identity(pane).ok()?;
+        // The capture just performed the normal access check and recorded
+        // the read. The live client also checks for revocation between polls.
+        (id.backend != Backend::Tmux).then_some(id)
+    }
+    fn previews(&mut self, targets: &[Value], rows: usize, visible: bool) -> Vec<Result<String>> {
         let environment: BTreeMap<String, String> = [
             "TMUX",
             "TMUX_PANE",
@@ -3035,9 +3060,12 @@ impl Source for NativeSource {
             if own.contains(&identity) {
                 return Err("This terminal contains the dashboard".into());
             }
-            self.terminals
-                .preview(pane, rows)
-                .map(|text| tail(&text, rows, 192_000))
+            let text = if visible {
+                self.terminals.viewport(pane)
+            } else {
+                self.terminals.preview(pane, rows)
+            }?;
+            Ok(tail(text.trim_end(), rows, 192_000))
         })
     }
     fn save_layouts(&mut self, layouts: &Layouts) -> Result<()> {
@@ -4095,7 +4123,7 @@ mod tests {
                 .unwrap()
                 .contains("native_metadata_process_limit")
         );
-        let result = source.previews(std::slice::from_ref(&pane), 10);
+        let result = source.previews(std::slice::from_ref(&pane), 10, false);
         assert!(
             result[0]
                 .as_ref()

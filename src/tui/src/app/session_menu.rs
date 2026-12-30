@@ -312,9 +312,11 @@ pub fn available(id: &str) -> bool {
                 | "terminal.attach"
                 | "terminal.watch"
                 | "terminal.native"
+                | "terminal.new-tab"
                 | "terminal.organize"
                 | "terminal.new"
                 | "project.new"
+                | "project.home-shell"
                 | "workflow.new"
                 | "terminal.fork"
                 | "terminal.duplicate"
@@ -849,6 +851,63 @@ impl SessionMenu {
             };
             return self.output(seq, &title, &text, false);
         }
+        if action == "project.home-shell" {
+            use crate::core::identity::Backend;
+            let view = self.view.as_ref().unwrap();
+            let panes = view.snapshot["panes"]
+                .as_array()
+                .ok_or("Refresh terminal inventory first")?;
+            let (backend, anchor) = match &view.selected {
+                Some(pane) if !crate::adapters::pane_observations::conflicted(pane) => {
+                    let backend = crate::adapters::terminals::identity(pane)?.backend;
+                    let anchor = (backend != Backend::Native).then(|| pane.clone());
+                    (backend, anchor)
+                }
+                None if view.node.is_empty()
+                    && panes.is_empty()
+                    && config.discovery.native_enabled() =>
+                {
+                    (Backend::Native, None)
+                }
+                _ => return Err("Select a live workspace, or press n to choose a server.".into()),
+            };
+            // Resolve home on the backend, including over SSH. Never inherit
+            // a pane's working directory or a harness-specific project path.
+            let home = std::env::home_dir()
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .ok_or("Home directory unavailable. Press n to choose a folder.")?;
+            let labels = panes
+                .iter()
+                .flat_map(|pane| {
+                    ["session", "workspace_id", "workspace_label"]
+                        .into_iter()
+                        .filter_map(move |key| pane[key].as_str())
+                })
+                .chain(
+                    view.snapshot["workspaces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|workspace| workspace["label"].as_str()),
+                )
+                .collect::<std::collections::HashSet<_>>();
+            let name = (1..=labels.len() + 1)
+                .map(|i| format!("shell-{i}"))
+                .find(|name| !labels.contains(name.as_str()))
+                .ok_or("No available shell name")?;
+            return self.commit(
+                Commit::Workspace(Box::new(WorkspaceRequest::Create {
+                    backend,
+                    anchor,
+                    name,
+                    cwd: home.to_str().ok_or("Home directory must be UTF-8")?.into(),
+                    tool: "shell".into(),
+                })),
+                source,
+                config,
+                seq,
+            );
+        }
         if action == "project.new" {
             return self.choose(
                 seq,
@@ -1228,6 +1287,12 @@ impl SessionMenu {
                 )
             }
             "terminal.new" => self.workspace_tool(seq, WorkspaceRequest::Organize { pane, operation:"split".into(), label:String::new(), tool:"shell".into() }),
+            "terminal.new-tab" => {
+                if !matches!(field(&pane, "backend").as_str(), "herdr" | "tmux") {
+                    return Err("This backend does not support tabs".into());
+                }
+                self.input(seq, Stage::OrganizeLabel { pane, operation: "new-group".into() }, "New tab name")
+            }
             "terminal.organize" => {
                 let mut options = vec![
                     json!(["rename-project", "Rename project", "Change its workspace or session name."]),
@@ -3595,6 +3660,97 @@ mod tests {
         assert_eq!(source.requests.len(), 1);
         assert!(!menu.pending());
     }
+    #[test]
+    fn desk_workspace_plus_starts_one_home_shell_on_the_selected_server() {
+        use crate::core::identity::Backend;
+        for empty in [true, false] {
+            let mut view = view();
+            if empty {
+                view.selected = None;
+                view.node.clear();
+                view.snapshot = json!({"panes":[]});
+            } else {
+                view.snapshot["panes"][0]["workspace_label"] = json!("shell-1");
+            }
+            let mut source = Mock {
+                shell_receipt: Some(Receipt {
+                    state: crate::adapters::terminal_actions::ReceiptState::Accepted,
+                    terminal: Some(json!({"pane_id":"new"})),
+                    message: "Created".into(),
+                }),
+                ..Mock::default()
+            };
+            let mut menu = SessionMenu::default();
+            let outcome = menu
+                .start("project.home-shell", view, &mut source, &config(), &mut 0)
+                .unwrap();
+            assert!(outcome.frames.is_empty() && outcome.refresh && !menu.pending());
+            assert_eq!(outcome.open_terminal.unwrap()["pane_id"], "new");
+            let [Request::Workspace(request)] = &source.requests[..] else {
+                panic!("one workspace request expected")
+            };
+            let WorkspaceRequest::Create {
+                backend,
+                anchor,
+                name,
+                cwd,
+                tool,
+            } = request.as_ref()
+            else {
+                panic!("expected new workspace")
+            };
+            assert_eq!(
+                *backend,
+                if empty {
+                    Backend::Native
+                } else {
+                    Backend::Tmux
+                }
+            );
+            assert_eq!(*anchor, (!empty).then(pane));
+            assert_eq!(name, if empty { "shell-1" } else { "shell-2" });
+            assert_eq!(Path::new(cwd), std::env::home_dir().unwrap());
+            assert_eq!(tool, "shell");
+        }
+    }
+
+    #[test]
+    fn desk_shell_never_falls_back_to_another_server_after_selection_disappears() {
+        let mut view = view();
+        view.selected = None;
+        let mut source = Mock::default();
+        for empty in [false, true] {
+            if empty {
+                view.snapshot = json!({"panes":[]});
+            }
+            assert!(
+                SessionMenu::default()
+                    .start(
+                        "project.home-shell",
+                        view.clone(),
+                        &mut source,
+                        &config(),
+                        &mut 0
+                    )
+                    .is_err()
+            );
+        }
+        assert!(source.requests.is_empty());
+    }
+    #[test]
+    fn desk_tab_creation_reviews_the_exact_pane_before_launch() {
+        let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);
+        let first = start(&mut menu, &mut source, &mut seq, "terminal.new-tab");
+        assert_eq!(first.frames[0]["title"], "New tab name");
+        reply(&mut menu, &mut source, &mut seq, json!("Tests")).unwrap();
+        reply(&mut menu, &mut source, &mut seq, json!("shell")).unwrap();
+        assert!(source.requests.is_empty());
+        reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+        assert!(matches!(&source.requests[..], [Request::Workspace(request)]
+            if matches!(request.as_ref(), WorkspaceRequest::Organize {pane:p,operation,label,tool}
+             if p==&pane() && operation=="new-group" && label=="Tests" && tool=="shell")));
+    }
+
     #[test]
     fn project_creation_and_organization_keep_exact_targets_and_confirm_before_effect() {
         let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);

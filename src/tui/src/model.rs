@@ -242,6 +242,28 @@ impl Node {
             &self.terminal_key
         }
     }
+    pub fn needs_input(&self) -> bool {
+        [
+            self.state.as_str(),
+            self.activity.as_str(),
+            self.tile.as_ref().map_or("", |t| t.state.as_str()),
+        ]
+        .iter()
+        .any(|s| {
+            matches!(
+                *s,
+                "needs_input"
+                    | "awaiting_input"
+                    | "waiting_for_user"
+                    | "permission_required"
+                    | "waiting"
+                    | "needs_attention"
+                    | "waiting_for_input"
+                    | "request_input"
+                    | "approval_required"
+            )
+        })
+    }
     pub fn agent_state(&self, now: f64) -> AgentState {
         if self.conflicted {
             return AgentState::Unknown;
@@ -257,16 +279,7 @@ impl Node {
         {
             return AgentState::Error;
         }
-        if states.iter().any(|state| {
-            matches!(
-                *state,
-                "blocked"
-                    | "waiting_for_user"
-                    | "awaiting_input"
-                    | "needs_input"
-                    | "permission_required"
-            )
-        }) {
+        if states.contains(&"blocked") || self.needs_input() {
             return AgentState::Waiting;
         }
         if let Some(activity) = &self.agent_activity {
@@ -288,7 +301,7 @@ impl Node {
         }
         if states
             .iter()
-            .any(|state| matches!(*state, "working" | "busy"))
+            .any(|state| matches!(*state, "working" | "busy" | "running" | "thinking"))
         {
             AgentState::Working
         } else if states
@@ -623,6 +636,7 @@ pub struct WorkspaceState {
 pub enum View {
     #[default]
     Tree,
+    Desk,
     Tiles,
     /// Every terminal on one screen, however many there are.
     Wall,
@@ -633,6 +647,7 @@ pub enum View {
 impl View {
     pub fn name(self) -> &'static str {
         match self {
+            View::Desk => "desk",
             View::Tree => "tree",
             View::Tiles => "tiles",
             View::Wall => "wall",
@@ -643,12 +658,13 @@ impl View {
     }
     pub fn title(self) -> &'static str {
         match self {
+            View::Desk => "Desk",
             View::Tree => "Tree",
             View::Tiles => "Tiles",
             View::Wall => "Wall",
             View::Cube => "Cube",
             View::Map => "Tetris",
-            View::Focus => "Focus",
+            View::Focus => "Fullscreen",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -664,10 +680,16 @@ impl View {
     }
     /// Terminals laid out as a grid of screens, sharing selection and keys.
     pub fn grid(self) -> bool {
-        matches!(self, View::Tiles | View::Wall | View::Cube | View::Map)
+        matches!(
+            self,
+            View::Desk | View::Tiles | View::Wall | View::Cube | View::Map
+        )
     }
-    pub const ALL: [View; 6] = [
+    pub const PRIMARY: [View; 2] = [View::Desk, View::Tree];
+    #[cfg(test)]
+    pub const ALL: [View; 7] = [
         View::Tree,
+        View::Desk,
         View::Tiles,
         View::Wall,
         View::Cube,
@@ -855,6 +877,7 @@ pub struct TileRow {
 /// A bounded snapshot of a terminal's visible screen, parsed once on receipt.
 pub struct Preview {
     pub screen: vt100::Parser,
+    ends: Vec<u16>,
     /// Lines with content, so a preview can be bottom-aligned.
     pub lines: u16,
     pub error: String,
@@ -871,8 +894,8 @@ impl Preview {
             text = text.split_once('\n').map_or("", |(_, rest)| rest);
         }
         // The newest 200 lines at most.
-        let all: Vec<&str> = text.split('\n').collect();
-        let kept = &all[all.len().saturating_sub(200)..];
+        let mut kept: Vec<&str> = text.rsplit('\n').take(200).collect();
+        kept.reverse();
         let lines = kept.len().max(1) as u16;
         // Captures may be wider than the dashboard. A fixed 240-column parser
         // wrapped those rows and scrolled earlier content out of the snapshot.
@@ -891,8 +914,26 @@ impl Preview {
             screen.process(line.as_bytes());
             screen.process(b"\x1b[0m");
         }
+        // Measure once per capture, including ANSI-only padding from the source.
+        let ends = {
+            let screen = screen.screen();
+            (0..lines)
+                .map(|row| {
+                    (0..screen.size().1)
+                        .rev()
+                        .find(|&col| {
+                            screen.cell(row, col).is_some_and(|cell| {
+                                cell.is_wide_continuation()
+                                    || cell.contents().chars().any(|c| !c.is_whitespace())
+                            })
+                        })
+                        .map_or(0, |col| col + 1)
+                })
+                .collect()
+        };
         Self {
             screen,
+            ends,
             lines,
             error: error.to_owned(),
         }
@@ -906,15 +947,10 @@ impl Preview {
         let screen = self.screen.screen();
         let mut shown = Vec::new();
         for row in (0..self.lines).rev() {
-            let end = (0..screen.size().1)
-                .rev()
-                .find(|&col| {
-                    screen.cell(row, col).is_some_and(|cell| {
-                        cell.is_wide_continuation()
-                            || cell.contents().chars().any(|c| !c.is_whitespace())
-                    })
-                })
-                .map_or(0, |col| col + 1);
+            let end = self.ends[row as usize];
+            if shown.is_empty() && end == 0 {
+                continue;
+            }
             let mut segments = Vec::new();
             let mut left = 0;
             loop {
@@ -1390,6 +1426,7 @@ pub struct Ui {
     pub status: String,
     pub status_error: bool,
     pub action_pending: bool,
+    pub opening_workspace: bool,
     /// Changes even when reopening the same page, such as a new Ctrl+P search.
     pub(crate) navigation_revision: u64,
     /// Captured when the user selects a request, before any background wait.
@@ -1397,6 +1434,9 @@ pub struct Ui {
     /// Screen row → list row, for mouse selection.
     pub tree_clicked: Option<(String, Instant)>,
     pub tree_hits: Vec<(ratatui::layout::Rect, String)>,
+    pub rail: crate::view::desk::Rail,
+    pub desk_scope: Option<String>,
+    pub desk_scopes: Vec<(ratatui::layout::Rect, String)>,
     pub list_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub nav_hits: Vec<(ratatui::layout::Rect, usize)>,
     /// When the selection or page last changed, for transitions.
@@ -1404,6 +1444,8 @@ pub struct Ui {
     pub paged_at: Option<Instant>,
     /// Workspaces view: tree, tiles or the focused terminal.
     pub view: View,
+    /// Last backend-compatible layout, preserved when launching the Desk.
+    pub saved_layout: View,
     /// View to return to when Focus closes.
     pub previous: View,
     /// Selected index into `tiles()`.
@@ -1420,7 +1462,11 @@ pub struct Ui {
     pub working_only: bool,
     pub wall_roster: bool,
     pub previews: HashMap<String, Preview>,
+    pub observers: HashMap<String, Embed>,
+    /// Actual terminal interior after tab, border, divider and sidebar layout.
+    pub desk_sizes: HashMap<String, (u16, u16)>,
     pub preview_pending: bool,
+    pub preview_from_desk: bool,
     pub last_preview: Option<Instant>,
     /// Terminal shown in Focus (tree node ID).
     pub focus_target: String,
@@ -1451,6 +1497,8 @@ pub struct Ui {
     pub preview_targets: Vec<String>,
     /// Targets of the last preview request, to refresh a new selection soon.
     pub preview_sent: Vec<String>,
+    /// First unsent pane in that exact target list, or zero after its final batch.
+    pub preview_next: usize,
     /// Text rows a preview can show.
     pub preview_rows: u16,
     /// Last terminal selected in Workspaces, reported from other pages too.
@@ -1576,10 +1624,13 @@ impl Ui {
         self.quick_items.clear();
         self.quick_hits.clear();
         self.pane_hits.clear();
+        self.desk_sizes.clear();
         self.tile_hits.clear();
         self.nav_hits.clear();
         self.list_hits.clear();
         self.tree_hits.clear();
+        self.desk_scopes.clear();
+        self.rail.reset_hits();
         self.focus_tree_hits.clear();
         self.focus_tree_toggles.clear();
         self.focus_tree_area = None;
@@ -2035,7 +2086,8 @@ impl Ui {
                     }
                 }
                 None => {
-                    if !self.working_only
+                    if self.view != View::Desk
+                        && !self.working_only
                         && (terms.is_empty()
                             || matches(
                                 &terms,
@@ -2100,7 +2152,7 @@ impl Ui {
                     None
                 }
             }
-            View::Tiles | View::Wall | View::Cube | View::Map => self
+            View::Desk | View::Tiles | View::Wall | View::Cube | View::Map => self
                 .tiles()
                 .get(self.tile)
                 .filter(|t| !t.id.is_empty())
@@ -2163,6 +2215,7 @@ impl Ui {
         let tiles = self.tiles();
         let next = index.min(tiles.len().saturating_sub(1));
         if next != self.tile {
+            self.desk_scope = None;
             if self
                 .embed
                 .as_ref()
@@ -2178,10 +2231,16 @@ impl Ui {
     /// Selecting a different terminal never leaves keys routed to a hidden one.
     pub fn detach_inline(&mut self) {
         self.inline_screen = None;
-        if self.view.grid()
-            && let Some(mut embed) = self.embed.take()
+        if self.view.grid() {
+            self.release_input();
+        }
+    }
+    pub fn release_input(&mut self) {
+        if let Some(mut stream) = self.embed.take()
+            && self.view == View::Desk
+            && stream.resume_preview()
         {
-            embed.detach();
+            self.observers.insert(stream.plan.node.clone(), stream);
         }
     }
     pub fn move_tile(&mut self, delta: isize) {
@@ -2208,6 +2267,10 @@ impl Ui {
         }
         self.reset_hit_regions();
         self.tree_clicked = None;
+        self.desk_scope = None;
+        if view == View::Desk && !matches!(self.view, View::Focus | View::Tiles) {
+            self.saved_layout = self.view;
+        }
         self.view = view;
         self.paged_at = Some(Instant::now());
         if let Some(id) = current {
@@ -2217,7 +2280,7 @@ impl Ui {
     /// Select a terminal by ID in the current view.
     pub fn reveal(&mut self, id: &str) {
         match self.view {
-            View::Tiles | View::Wall | View::Cube | View::Map => {
+            View::Desk | View::Tiles | View::Wall | View::Cube | View::Map => {
                 let id = self
                     .terminal_node(id)
                     .map(|n| n.id.clone())
@@ -2327,6 +2390,7 @@ impl Ui {
     }
     pub(crate) fn finish_request(&mut self) {
         self.action_pending = false;
+        self.opening_workspace = false;
         self.request_navigation_revision = None;
     }
     pub fn select(&mut self, index: usize, forward: bool) {
@@ -2471,15 +2535,11 @@ impl Ui {
             _ => {}
         }
         if let Some(view) = View::parse(&apply.mode) {
-            let view = if view == View::Focus && apply.selected.is_empty() {
-                View::Tiles
-            } else {
-                view
+            // Old single-pane and tile bookmarks now open the same terminal in Desk.
+            let view = match view {
+                View::Focus | View::Tiles => View::Desk,
+                other => other,
             };
-            if view == View::Focus {
-                self.previous = View::Tiles;
-                self.focus_target = apply.selected.clone();
-            }
             if self.view != view {
                 self.reset_hit_regions();
                 self.tree_clicked = None;
@@ -3358,7 +3418,7 @@ pub mod tests {
         assert!(!ui.previews.contains_key("old"));
     }
     #[test]
-    fn saved_view_is_applied_once_and_focus_needs_a_terminal() {
+    fn legacy_focus_restores_in_desk_without_attaching() {
         let mut ui = tiles_fixture();
         let mut snapshot = Snapshot {
             tree: ui.snapshot.tree.clone(),
@@ -3372,7 +3432,7 @@ pub mod tests {
             ..Apply::default()
         };
         ui.update(snapshot);
-        assert_eq!(ui.view, View::Tiles);
+        assert_eq!(ui.view, View::Desk);
         let mut snapshot = Snapshot {
             tree: ui.snapshot.tree.clone(),
             sections: ui.snapshot.sections.clone(),
@@ -3385,7 +3445,10 @@ pub mod tests {
             ..Apply::default()
         };
         ui.update(snapshot);
-        assert_eq!((ui.view, ui.focus_target.as_str()), (View::Focus, "a"));
+        assert_eq!(
+            (ui.view, ui.selected_terminal().as_deref()),
+            (View::Desk, Some("a"))
+        );
         assert!(
             ui.embed.is_none(),
             "restoring a view never connects to a terminal"

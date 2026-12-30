@@ -90,6 +90,11 @@ fn screen<'a>(ui: &'a Ui, id: &str) -> Option<&'a vt100::Screen> {
     if let Some(embed) = ui.embed.as_ref().filter(|embed| embed.plan.node == id) {
         return Some(embed.parser.screen());
     }
+    if ui.view == crate::model::View::Desk
+        && let Some(observer) = ui.observers.get(id).filter(|e| e.live())
+    {
+        return Some(observer.parser.screen());
+    }
     ui.previews.get(id).map(|preview| preview.screen.screen())
 }
 

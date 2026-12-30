@@ -37,6 +37,51 @@ fn enabled(con: &Connection) -> Result<bool> {
     )
     .map_err(|e| e.to_string())
 }
+/// Live previews still require the regular verified, audited backend capture.
+/// Recheck revocation locally between those captures without reopening SQLite
+/// or writing a history event for each individual terminal frame.
+pub struct PreviewAccess {
+    path: PathBuf,
+    target: String,
+    connection: Option<Connection>,
+}
+fn target_key(id: &TerminalId) -> Result<String> {
+    let hash = Sha256::digest(serde_json::to_vec(id).map_err(|e| e.to_string())?);
+    Ok(format!("{hash:x}"))
+}
+impl PreviewAccess {
+    pub fn new(id: &TerminalId) -> Result<Self> {
+        id.validate().map_err(str::to_owned)?;
+        Ok(Self {
+            path: database()?,
+            target: target_key(id)?,
+            connection: None,
+        })
+    }
+    pub fn allowed(&mut self) -> bool {
+        if self.connection.is_none() {
+            match existing(&self.path) {
+                Ok(None) => return true,
+                Ok(Some(con)) => {
+                    if con
+                        .busy_timeout(std::time::Duration::from_millis(30))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    self.connection = Some(con);
+                }
+                Err(_) => return false,
+            }
+        }
+        let Some(con) = self.connection.as_ref() else {
+            return false;
+        };
+        con.prepare_cached("SELECT NOT (EXISTS(SELECT 1 FROM settings WHERE enabled=1) AND EXISTS(SELECT 1 FROM rules WHERE target=?1))")
+            .and_then(|mut q|q.query_row([&self.target],|row|row.get(0))).unwrap_or(false)
+    }
+}
+
 pub(crate) struct Read {
     con: Connection,
     target: String,
@@ -54,8 +99,7 @@ impl Read {
         if !enabled(&con)? {
             return Ok(None);
         }
-        let hash = Sha256::digest(serde_json::to_vec(id).map_err(|e| e.to_string())?);
-        let target = format!("{hash:x}");
+        let target = target_key(id)?;
         let denied: bool = con
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM rules WHERE target=?)",
@@ -215,3 +259,31 @@ pub(crate) fn badge() -> Result<Option<String>> {
 
 #[cfg(unix)]
 mod alerts;
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    #[test]
+    fn live_preview_checks_revocation_between_polls() {
+        let path =
+            std::env::temp_dir().join(format!("daedalus-preview-access-{}", std::process::id()));
+        let mut guard = PreviewAccess {
+            path: path.join("access.sqlite3"),
+            target: "one".into(),
+            connection: None,
+        };
+        assert!(guard.allowed());
+        let con = open(&guard.path).unwrap();
+        con.execute_batch("INSERT INTO settings VALUES(1); INSERT INTO rules VALUES('other');")
+            .unwrap();
+        assert!(guard.allowed());
+        con.execute("INSERT INTO rules VALUES('one')", []).unwrap();
+        assert!(!guard.allowed());
+        con.execute("DELETE FROM rules WHERE target='one'", [])
+            .unwrap();
+        assert!(guard.allowed());
+        drop(guard);
+        drop(con);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
