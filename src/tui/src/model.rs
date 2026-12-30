@@ -1484,6 +1484,7 @@ pub struct Ui {
     pub screens: Vec<RenderedScreen>,
     /// Selected source cells on one screen: id, anchor, head, as row and column.
     pub selection: Option<TerminalSelection>,
+    pub selection_copied: bool,
     /// Left-button drag that can become `selection`.
     pub text_drag: Option<(String, (u16, u16))>,
     pub text_click: Option<(String, (u16, u16), Instant)>,

@@ -103,9 +103,7 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     }
     if ui.selection.is_some() {
         ui.text_click = None;
-        if copy(ui) && !ui.status_error {
-            ui.selection = None;
-        }
+        ui.selection_copied = copy(ui) && !ui.status_error;
         return Some(crate::Step::Continue);
     }
     if !same || !event.modifiers.is_empty() {
@@ -119,7 +117,7 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     if double {
         if let Some((left, right)) = screen(ui, &id).and_then(|s| token(s, anchor)) {
             ui.selection = Some((id, (anchor.0, left), (anchor.0, right)));
-            copy(ui);
+            ui.selection_copied = copy(ui) && !ui.status_error;
         }
         return Some(crate::Step::Continue);
     }
@@ -140,6 +138,7 @@ pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
     let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            ui.selection_copied = false;
             let Some((id, cell)) = cell_at(ui, mouse.column, mouse.row) else {
                 ui.text_drag = None;
                 ui.selection = None;

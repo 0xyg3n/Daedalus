@@ -1496,6 +1496,14 @@ fn prefix_command(ui: &mut Ui, key: KeyEvent) -> Step {
 }
 
 fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
+    // A habitual Ctrl+C immediately after a mouse copy must neither exit
+    // the UI nor interrupt the running application or copy a newer frame.
+    if std::mem::take(&mut ui.selection_copied)
+        && ui.selection.take().is_some()
+        && clipboard::copy_key(key)
+    {
+        return Step::Continue;
+    }
     if ui.popup && key.code == KeyCode::F(12) {
         return Step::Quit;
     }
@@ -3914,6 +3922,14 @@ mod cli_tests {
             Step::Continue
         ));
         assert_eq!(ui.status, clipboard::COPY_STATUS);
+        assert!(ui.selection_copied);
+        assert!(matches!(
+            key_event(
+                &mut ui,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+            ),
+            Step::Continue
+        ));
         assert!(ui.selection.is_none());
         assert_eq!(ui.selected_terminal().as_deref(), Some("pane-a"));
         assert!(matches!(
