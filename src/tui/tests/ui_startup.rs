@@ -276,7 +276,7 @@ impl Ui {
             );
             assert!(
                 Instant::now() < deadline,
-                "Missing {text:?}: {}",
+                "Expected presence={present} for {text:?}: {}",
                 self.screen.screen().contents()
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -417,7 +417,17 @@ impl Drop for Ui {
 #[test]
 fn native_demo_launches_existing_renderer_without_python_or_private_state() {
     let mut ui = Ui::start(true);
+    ui.wait_text("w1:t1");
+    ui.wait_text("Workspaces > Desk");
+    assert!(!ui.screen.screen().contents().contains("project-alpha"));
+    ui.master.write_all(b"\\").unwrap();
     ui.wait_text("project-alpha");
+    ui.master.write_all(b"\\").unwrap();
+    ui.wait_presence("project-alpha", false);
+    ui.master.write_all(b"+").unwrap();
+    ui.wait_text("New tab name");
+    ui.master.write_all(b"\x1b").unwrap();
+    ui.wait_presence("New tab name", false);
     ui.quit();
     assert_eq!(fs::read_dir(&ui.directory).unwrap().count(), 0);
 }
@@ -426,8 +436,7 @@ fn native_demo_launches_existing_renderer_without_python_or_private_state() {
 fn demo_drag_back_to_anchor_copies_the_current_selection_through_the_real_ui() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut ui = Ui::start(true);
-    ui.wait_text("project-alpha");
-    ui.master.write_all(b"]").unwrap();
+    ui.wait_text("w1:t1");
     let deadline = Instant::now() + Duration::from_secs(15);
     let (column, row, expected) = loop {
         let needles = [
@@ -963,8 +972,8 @@ fn agent_session_ids_reach_real_views_and_visibility_is_reviewed_saved_and_reope
     ui.wait_text("2 terminals");
     ui.master.write_all(b"/Fixture agent A\r").unwrap();
     ui.wait_text("SID: agent-session-alpha-0123456789");
-    for view in ["Tiles", "Wall", "Cube"] {
-        ui.master.write_all(b"]").unwrap();
+    for (view, key) in [("Wall", b"W".as_slice()), ("Cube", b"\x1bc")] {
+        ui.master.write_all(key).unwrap();
         ui.wait_text(&format!("Workspaces > {view}"));
         ui.wait_text("SID: agent-session-alpha-0123456789");
     }
@@ -974,6 +983,8 @@ fn agent_session_ids_reach_real_views_and_visibility_is_reviewed_saved_and_reope
     ui.wait_presence("SID:", false);
     assert_eq!(fs::read(&payload).unwrap(), bytes);
     ui.quit();
+    // Request the saved Cube explicitly. Ordinary launches now open Desk.
+    ui.command.arg("--restore-view");
     ui.restart();
     ui.wait_text("2 terminals");
     ui.wait_presence("SID:", false);
@@ -988,7 +999,7 @@ fn agent_session_ids_reach_real_views_and_visibility_is_reviewed_saved_and_reope
     ui.wait_text("Workspaces > Cube");
     ui.master.write_all(b"/Fixture agent A\r").unwrap();
     ui.wait_text("SID: agent-session-alpha-0123456789");
-    ui.master.write_all(b"]").unwrap();
+    ui.master.write_all(b"\x1b[23~").unwrap();
     ui.wait_text("Not connected.");
     ui.wait_text("SID: agent-session-alpha-0123456789");
     ui.wait_presence("UPDATING", false);
@@ -1031,6 +1042,18 @@ fn real_ui_reports_agent_work_wait_idle_and_reviewed_feedback_visibility() {
     ui.wait_text("1 working");
     ui.wait_text("1 waiting");
     ui.wait_text("1 idle");
+    // The compact workspace reflects all three agents in ASCII mode too.
+    ui.wait_text("1 !|");
+    data["result"]["panes"][1]["agent_status"] = serde_json::json!("idle");
+    fs::write(&payload, serde_json::to_vec(&data).unwrap()).unwrap();
+    ui.master.write_all(b"r").unwrap();
+    ui.wait_text("2 idle");
+    ui.wait_text("1 *|");
+    data["result"]["panes"][1]["agent_status"] = serde_json::json!("blocked");
+    fs::write(&payload, serde_json::to_vec(&data).unwrap()).unwrap();
+    ui.master.write_all(b"r").unwrap();
+    ui.wait_text("1 waiting");
+    ui.wait_text("1 !|");
     ui.master.write_all(b"1").unwrap();
     ui.wait_text("Fixture needs input");
     ui.wait_text("waiting");
@@ -3185,7 +3208,7 @@ fn workspace_native_logos_negotiate_without_splash_and_hide_behind_options() {
     ui.master
         .write_all(b"\x1b_Gi=31;OK\x1b\\\x1b[6;16;8t\x1b[?62;22c")
         .unwrap();
-    ui.wait_text("project-alpha");
+    ui.wait_text("w1:t1");
     wait_raw(&mut ui, 0, "a=p,i=72");
     assert!(
         !String::from_utf8_lossy(&ui.raw).contains("a=t,f=100,i=7183"),
@@ -3271,7 +3294,7 @@ fn screensaver_is_glitch_art_and_sends_no_images_when_terminal_does_not_reply() 
         "Unsupported graphics must retain text without image uploads or placements"
     );
     ui.master.write_all(b"x").unwrap();
-    ui.wait_text("project-alpha");
+    ui.wait_text("w1:t1");
     ui.quit();
     assert_eq!(fs::read_dir(&ui.directory).unwrap().count(), 0);
 }
@@ -3312,7 +3335,7 @@ fn finish_setup_persists_local_configuration() {
 #[test]
 fn rapid_navigation_and_search_preserve_input_order() {
     let mut ui = Ui::start(true);
-    ui.wait_text("project-alpha");
+    ui.wait_text("w1:t1");
     ui.master
         .write_all(b"]]/burst-preserves-every-keystroke")
         .unwrap();

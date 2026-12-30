@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0-beta.69
+
+- Open Desk with a workspace list, tabs, pane previews and separate add buttons. Press F10 to return or use `tui --restore-view` for the saved layout.
+- Show numbered workspaces and agents with activity circles. Expand the sidebar, dock it on either side, or drag the dividers to resize it.
+- Place the sidebar **+** below the workspace numbers. One click opens a shell at home, while **n** keeps the setup dialog.
+- Switch between Desk and Tree with brackets. F11 expands the selected pane and returns to the same layout.
+- Fit every visible local Herdr pane before the first click. Keep background input disabled, respect existing controllers and recheck access rules while watching.
+- Reuse the fitted stream when switching between watching and typing. Refresh every pane when returning from Tree.
+- Wrap wide output in every visible Desk pane before selection. Show a temporary split when native geometry is missing.
+- Keep live previews connected across brief database locks and failed history reads. Stop recapturing live screens and limit automatic Herdr reconnects.
+- Copy terminal text on drag release or double-click. Dragging over a background Desk pane keeps typing in the active pane. Prefer the local Wayland or X11 clipboard on Linux.
+- Skip unchanged terminal frames and free previews when switching tabs in Desk.
+
 ## 0.2.0-beta.68
 
 - On Windows, install Herdr shortcuts in the standard profile directory with inherited SYSTEM and Administrators permissions. Keep the backup private.

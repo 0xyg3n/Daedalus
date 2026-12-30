@@ -227,42 +227,37 @@ fn placement(frame: Rect) -> (f32, f32, f32) {
 /// (upper left, upper right, lower left, lower right). Nearly even cells
 /// stay plain, so the picture never adds noise.
 fn best_split(colors: &[Rgb; 4]) -> (usize, Rgb, Rgb) {
-    let channels = |c: &Rgb| [f32::from(c.0), f32::from(c.1), f32::from(c.2)];
-    let mut best = (f32::MAX, 0, colors[0], colors[0]);
-    for mask in 0..QUADRANTS.len() {
-        let mut sums = [[0.0f32; 3]; 2];
-        let mut counts = [0.0f32; 2];
-        for (i, c) in colors.iter().enumerate() {
-            let side = usize::from(mask >> i & 1 == 1);
-            for (sum, v) in sums[side].iter_mut().zip(channels(c)) {
-                *sum += v;
-            }
-            counts[side] += 1.0;
-        }
-        let mean = |side: usize| {
-            let n = counts[side].max(1.0);
-            [sums[side][0] / n, sums[side][1] / n, sums[side][2] / n]
-        };
-        let error: f32 = colors
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let m = mean(usize::from(mask >> i & 1 == 1));
-                channels(c)
-                    .iter()
-                    .zip(m)
-                    .map(|(v, m)| (v - m) * (v - m))
-                    .sum::<f32>()
-            })
-            .sum();
-        // A pattern must earn its place over a plain cell.
-        let error = if mask == 0 { error - 24.0 } else { error };
-        if error < best.0 {
-            let rgb = |m: [f32; 3]| (m[0].round() as u8, m[1].round() as u8, m[2].round() as u8);
-            best = (error, mask, rgb(mean(1)), rgb(mean(0)));
+    if colors[1..].iter().all(|c| *c == colors[0]) {
+        return (0, (0, 0, 0), colors[0]);
+    }
+    let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let [a, b, c, d] = colors.map(|(r, g, b)| [i32::from(r), i32::from(g), i32::from(b)]);
+    let ab = add(a, b);
+    let abc = add(ab, c);
+    let total = add(abc, d);
+    let sums = [[0; 3], a, b, ab, c, add(a, c), add(b, c), abc];
+    // For n foreground pixels the reduction in squared error per channel is
+    // (4*foreground_sum - n*total)^2 / (4*n*(4-n)). Scale by 48 to compare
+    // all seven partitions exactly, then compute only the winning two means.
+    let mut score = 24 * 48;
+    let mut mask = 0;
+    for (i, fg) in sums.iter().enumerate().skip(1) {
+        let n = i.count_ones() as i32;
+        let delta = |ch: usize| (4 * fg[ch] - n * total[ch]).pow(2);
+        let improvement = (delta(0) + delta(1) + delta(2)) * if n == 2 { 3 } else { 4 };
+        if improvement > score {
+            score = improvement;
+            mask = i;
         }
     }
-    (best.1, best.2, best.3)
+    let n = mask.count_ones() as i32;
+    let mean = |sum: [i32; 3], count: i32| {
+        let [r, g, b] = sum.map(|v| ((v + count / 2) / count.max(1)) as u8);
+        (r, g, b)
+    };
+    let fg = sums[mask];
+    let bg = std::array::from_fn(|i| total[i] - fg[i]);
+    (mask, mean(fg, n), mean(bg, 4 - n))
 }
 
 impl Picture {
@@ -478,6 +473,11 @@ impl Picture {
         let rows = f32::from(screen.bottom()) * 2.0;
         let roll = (t * 0.11).fract();
         for y in frame.top()..frame.bottom() {
+            // The moving light depends only on the sub-pixel row.
+            let bands = [0, 1].map(|dy| {
+                let v = (y as usize * 2 + dy) as f32 / rows;
+                0.035 * (-((v - roll) / 0.025).powi(2)).exp()
+            });
             for x in frame.left()..frame.right() {
                 let colors = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
                     let (i, j) = (x as usize * 2 + dx, y as usize * 2 + dy);
@@ -488,9 +488,7 @@ impl Picture {
                     }
                     // A light rolls down, faint over the empty background.
                     if animated {
-                        let v = j as f32 / rows;
-                        let band = (-((v - roll) / 0.025).powi(2)).exp();
-                        c = theme::mix(c, (190, 225, 255), 0.035 * band * (0.3 + 0.7 * cover));
+                        c = theme::mix(c, (190, 225, 255), bands[dy] * (0.3 + 0.7 * cover));
                     }
                     theme::mix(theme::BG, c, fade)
                 });
@@ -705,6 +703,38 @@ mod tests {
         assert!(cover(121, 47) > 0.0 && cover(121, 47) < 1.0);
         assert!(cover(75, 0) > 0.0 && cover(75, 0) < 1.0);
         assert!(cover(75, 93) > 0.0 && cover(75, 93) < 1.0);
+    }
+
+    #[test]
+    fn optimized_quadrants_minimize_the_original_squared_error() {
+        for seed in 0..4096 {
+            let pixels = std::array::from_fn(|i| {
+                let bits = hash(seed, i as u64);
+                (bits as u8, (bits >> 8) as u8, (bits >> 16) as u8)
+            });
+            let error = |mask: usize| {
+                let mut cost = if mask == 0 { -24.0 } else { 0.0 };
+                for side in 0..=1 {
+                    let group = pixels
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| (mask >> i) & 1 == side)
+                        .map(|(_, &(r, g, b))| [r, g, b].map(f64::from))
+                        .collect::<Vec<_>>();
+                    for channel in 0..3 {
+                        let avg = group.iter().map(|p| p[channel]).sum::<f64>()
+                            / group.len().max(1) as f64;
+                        cost += group
+                            .iter()
+                            .map(|p| (p[channel] - avg).powi(2))
+                            .sum::<f64>();
+                    }
+                }
+                cost
+            };
+            let best = error(best_split(&pixels).0);
+            assert!((0..8).all(|mask| best <= error(mask) + 1e-6));
+        }
     }
 
     #[test]

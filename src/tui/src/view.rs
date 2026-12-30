@@ -9,6 +9,7 @@ use workspaces::{
     cube_panel, detail_tip, focus_panel, focus_screen, focus_structure, session_field,
     session_meta, session_name, terminal_status, tiles_panel, wall_panel,
 };
+pub(crate) mod desk;
 mod details;
 mod dialogs;
 mod overview;
@@ -490,6 +491,8 @@ pub fn draw(f: &mut Frame, ui: &mut Ui) {
     let mut cursor = None;
     if ui.page == OVERVIEW {
         overview(f, content, ui);
+    } else if workspaces && ui.view == View::Desk {
+        cursor = desk::draw(f, content, ui);
     } else if workspaces && ui.view == View::Tiles {
         tiles_panel(f, content, ui);
     } else if workspaces && ui.view == View::Map {
@@ -544,7 +547,10 @@ pub fn draw(f: &mut Frame, ui: &mut Ui) {
             ui.preview_targets.retain(|id| id != &embed.plan.node);
         }
         if let Some(screen) = ui.inline_screen {
-            cursor = focus_screen(f, screen, ui, true);
+            // Desk renders its attached terminal inside the native split layout.
+            if ui.view != View::Desk {
+                cursor = focus_screen(f, screen, ui, true);
+            }
         } else if let Some(embed) = ui.embed.as_mut() {
             embed.origin = None;
             ui.status = "Input paused: enlarge the terminal window to see the selected pane. Ctrl+] then D detaches.".into();
@@ -571,7 +577,8 @@ fn present(
     };
     // Effects belong to the dashboard chrome. Preserve every terminal cell,
     // including its native colors, before glow, artwork or transition bands.
-    let effects = ui.look != Look::Off || ui.paged_at.is_some();
+    let transition = since(ui.paged_at, &theme, 0.22) < 1.0;
+    let effects = (theme.backdrop && ui.look != Look::Off) || transition;
     let regions = if ui.page == WORKSPACES && ui.view == View::Map {
         ui.tile_hits
             .iter()
@@ -603,7 +610,7 @@ fn present(
         Look::Off => {}
         look => ui.backdrop.apply(f.buffer_mut(), area, &theme, look),
     }
-    if ui.paged_at.is_some() {
+    if transition {
         fade_in(f, content, ui);
         let seed = (ui.page as u64) << 4 | ui.view as u64;
         neon::bands(
@@ -1072,11 +1079,11 @@ pub fn focus_size(cols: u16, rows: u16) -> (u16, u16) {
     (rows.saturating_sub(8).max(2), cols.saturating_sub(3).max(2))
 }
 
-/// Tree · Tiles · Wall · Focus on a panel's top border; each label is clickable.
+/// Desk and Tree on a panel's top border; each label is clickable.
 fn switcher(f: &mut Frame, x: u16, y: u16, max: u16, ui: &mut Ui) -> u16 {
     let theme = ui.theme;
     let mut at = x;
-    for view in View::ALL {
+    for view in View::PRIMARY {
         let icon = theme.icon(view.name());
         let text = format!(" {icon} {} ", view.title());
         let w = width(&text) as u16;
@@ -1377,18 +1384,27 @@ fn agent_activity_spans(ui: &Ui, now: f64) -> Vec<(String, Tone)> {
             Tone::Warn,
         )];
     }
+    let desk = ui.page == WORKSPACES && ui.view == View::Desk;
     let mut parts = vec![(
         format!("{} working", counts.working),
         if counts.working > 0 {
-            Tone::Ok
+            if desk { Tone::Warn } else { Tone::Ok }
         } else {
             Tone::Muted
         },
     )];
     for (count, label, tone) in [
-        (counts.waiting, "waiting", Tone::Warn),
+        (
+            counts.waiting,
+            "waiting",
+            if desk { Tone::Danger } else { Tone::Warn },
+        ),
         (counts.error, "errors", Tone::Rose),
-        (counts.idle, "idle", Tone::Muted),
+        (
+            counts.idle,
+            "idle",
+            if desk { Tone::Ok } else { Tone::Muted },
+        ),
         (counts.stale, "stale", Tone::Warn),
         (counts.unknown, "unknown", Tone::Faint),
     ] {
@@ -2567,7 +2583,7 @@ fn footer(f: &mut Frame, area: Rect, ui: &mut Ui) {
         (theme.glyph("›", ">"), Tone::Faint)
     };
     let where_ = match (ui.page == WORKSPACES, ui.view) {
-        (true, View::Tiles | View::Wall | View::Cube | View::Map) => {
+        (true, View::Desk | View::Tiles | View::Wall | View::Cube | View::Map) => {
             let tiles = ui.tiles().len();
             if tiles > 0 {
                 format!("{} of {tiles} ", ui.tile + 1)
@@ -3842,7 +3858,7 @@ mod tests {
         assert_eq!(ui.tile_hits.len(), 3);
         // Only live tiles on screen are previewed; a missing pin never is.
         assert_eq!(ui.preview_targets, ["b", "a"]);
-        assert_eq!(ui.view_hits.len(), View::ALL.len());
+        assert_eq!(ui.view_hits.len(), View::PRIMARY.len());
         assert!(ui.quick_hits.iter().any(|(_, id)| id == "terminal.attach"));
         assert!(ui.preview_rows >= 2);
     }

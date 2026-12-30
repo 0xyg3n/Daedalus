@@ -121,14 +121,25 @@ fn validate_environment(environment: &std::collections::BTreeMap<String, String>
 }
 impl Terminals {
     pub fn capture(&self, saved: &Value, lines: usize) -> Result<String> {
-        self.capture_formatted(saved, lines, false)
+        self.capture_formatted(saved, lines, false, false)
     }
     /// Preserve terminal colors only for the VT preview renderer. Plain-text
     /// exports and checkpoint excerpts continue to use capture().
     pub fn preview(&self, saved: &Value, lines: usize) -> Result<String> {
-        self.capture_formatted(saved, lines, true)
+        self.capture_formatted(saved, lines, true, false)
     }
-    fn capture_formatted(&self, saved: &Value, lines: usize, ansi: bool) -> Result<String> {
+    /// Read the actual viewport. Limiting recent output to the height of
+    /// a smaller tile can return only the blank rows below the prompt.
+    pub fn viewport(&self, saved: &Value) -> Result<String> {
+        self.capture_formatted(saved, 200, true, true)
+    }
+    fn capture_formatted(
+        &self,
+        saved: &Value,
+        lines: usize,
+        ansi: bool,
+        visible: bool,
+    ) -> Result<String> {
         let actual = self.verify(saved)?;
         let id = identity(&actual)?;
         let read = crate::app::pane_access::Read::begin(&id, ansi)?;
@@ -140,7 +151,13 @@ impl Terminals {
                 if let Some(read) = read {
                     read.record("read")?;
                 }
-                return Ok(if ansi { capture.ansi } else { capture.text });
+                // Full native VT frames carry absolute cursor movement. The
+                // line-oriented fallback uses the same capture's text grid.
+                return Ok(if ansi && !visible {
+                    capture.ansi
+                } else {
+                    capture.text
+                });
             }
             Backend::Tmux => (
                 &self.tmux,
@@ -164,12 +181,20 @@ impl Terminals {
                     "read",
                     &id.pane,
                     "--source",
-                    "recent-unwrapped",
+                    if visible {
+                        "visible"
+                    } else {
+                        "recent-unwrapped"
+                    },
                     "--lines",
                     &lines,
                 ],
             ),
         };
+        if visible {
+            // Both commands above end with a history range. Omit it for a viewport.
+            args.truncate(args.len() - 2);
+        }
         if ansi {
             args.push(if id.backend == Backend::Tmux {
                 "-e"

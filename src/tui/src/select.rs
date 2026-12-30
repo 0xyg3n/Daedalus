@@ -1,9 +1,10 @@
 //! Text selection over every drawn terminal screen.
 //!
-//! Drag selects. Shift+drag selects even when the program inside wants the
+//! In Desk and Focus, releasing a drag copies the selection. Shift+drag
+//! selects even when the program inside wants the
 //! mouse. Ctrl+C copies the selection; with nothing selected it keeps its
 //! other meaning. Ctrl+V pastes into an attached terminal on Windows.
-use crate::model::Ui;
+use crate::model::{Ui, View};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{buffer::Buffer, style::Modifier};
 
@@ -42,20 +43,109 @@ pub fn cell_at(ui: &Ui, column: u16, row: u16) -> Option<(String, (u16, u16))> {
     best.map(|(_, id, cell)| (id, cell))
 }
 
+/// Copy from the exact screen that supplied the highlighted cells.
+pub fn copy(ui: &mut Ui) -> bool {
+    let Some(text) = text(ui).filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    match crate::clipboard::write(&text, ui.settings.clipboard_write_limit_bytes as usize) {
+        Ok(status) => {
+            ui.status = status.into();
+            ui.status_error = false;
+        }
+        Err(message) => {
+            ui.status = message.into();
+            ui.status_error = true;
+        }
+    }
+    true
+}
+
+fn token(screen: &vt100::Screen, (row, col): (u16, u16)) -> Option<(u16, u16)> {
+    let member = |x| {
+        screen.cell(row, x).is_some_and(|c| {
+            c.is_wide_continuation()
+                || c.contents().chars().next().is_some_and(|ch| {
+                    !ch.is_whitespace() && !"|()[]{},;!（）：、。，\"'`".contains(ch)
+                })
+        })
+    };
+    if !member(col) {
+        return None;
+    }
+    let (mut left, mut right) = (col, col);
+    while left > 0 && member(left - 1) {
+        left -= 1;
+    }
+    while right + 1 < screen.size().1 && member(right + 1) {
+        right += 1;
+    }
+    Some((left, right))
+}
+
+/// A Desk click enters the pane on release. A drag must never attach the
+/// background terminal, send it input, or change the pane being typed into.
+pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
+    if !matches!(ui.view, View::Desk | View::Focus)
+        || event.kind != MouseEventKind::Up(MouseButton::Left)
+    {
+        return None;
+    }
+    let (id, anchor) = ui.text_drag.take()?;
+    let hit = cell_at(ui, event.column, event.row);
+    let same = hit.as_ref().is_some_and(|(node, _)| node == &id);
+    if !ui.screens.iter().any(|(_, node, _)| node == &id) {
+        ui.selection = None;
+        return Some(crate::Step::Continue);
+    }
+    if let Some((_, cell)) = hit.filter(|(_, cell)| same && *cell != anchor) {
+        ui.selection = Some((id.clone(), anchor, cell));
+    }
+    if ui.selection.is_some() {
+        ui.text_click = None;
+        ui.selection_copied = copy(ui) && !ui.status_error;
+        return Some(crate::Step::Continue);
+    }
+    if !same || !event.modifiers.is_empty() {
+        return Some(crate::Step::Continue);
+    }
+    let double = ui.text_click.take().is_some_and(|(node, cell, at)| {
+        node == id
+            && cell == anchor
+            && at.elapsed() < std::time::Duration::from_millis(ui.settings.double_click_ms)
+    });
+    if double {
+        if let Some((left, right)) = screen(ui, &id).and_then(|s| token(s, anchor)) {
+            ui.selection = Some((id, (anchor.0, left), (anchor.0, right)));
+            ui.selection_copied = copy(ui) && !ui.status_error;
+        }
+        return Some(crate::Step::Continue);
+    }
+    ui.text_click = Some((id.clone(), anchor, std::time::Instant::now()));
+    if ui.view == View::Focus {
+        return Some(crate::Step::Continue);
+    }
+    ui.desk_scope = None;
+    ui.reveal(&id);
+    if ui.selected_terminal().as_deref() != Some(&id) {
+        return Some(crate::Step::Continue);
+    }
+    Some(crate::quick_action(ui, "terminal.attach"))
+}
+
 /// Own a drag that is selecting text. A plain click still reaches the view.
 pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
     let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            ui.selection_copied = false;
             let Some((id, cell)) = cell_at(ui, mouse.column, mouse.row) else {
                 ui.text_drag = None;
                 ui.selection = None;
                 return false;
             };
+            ui.selection = None;
             if shift || !app_wants_mouse(ui, mouse.column, mouse.row) {
-                if !shift {
-                    ui.selection = None;
-                }
                 ui.text_drag = Some((id.clone(), cell));
                 if shift {
                     ui.selection = Some((id, cell, cell));
@@ -89,6 +179,12 @@ pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
 fn screen<'a>(ui: &'a Ui, id: &str) -> Option<&'a vt100::Screen> {
     if let Some(embed) = ui.embed.as_ref().filter(|embed| embed.plan.node == id) {
         return Some(embed.parser.screen());
+    }
+    if ui.view == View::Desk
+        && ui.preview_offsets.get(id).copied().unwrap_or_default() == 0
+        && let Some(observer) = ui.observers.get(id).filter(|e| e.live())
+    {
+        return Some(observer.parser.screen());
     }
     ui.previews.get(id).map(|preview| preview.screen.screen())
 }
@@ -252,6 +348,16 @@ mod tests {
             event(MouseEventKind::Down(MouseButton::Left), 0, 0),
         );
         assert!(ui.selection.is_none());
+    }
+
+    #[test]
+    fn double_click_preserves_paths_and_wide_cells() {
+        let mut parser = vt100::Parser::new(1, 48, 0);
+        parser.process("a (src/界.rs), end".as_bytes());
+        let screen = parser.screen();
+        let (left, right) = token(screen, (0, 8)).unwrap();
+        assert_eq!(copy_text(screen, (0, left), (0, right)), "src/界.rs");
+        assert!(token(screen, (0, 1)).is_none());
     }
 
     #[test]

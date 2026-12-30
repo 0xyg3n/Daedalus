@@ -332,19 +332,14 @@ fn buttons(ui: &Ui) -> Vec<Button> {
                     "Return to the workspace hierarchy with the same pane selected.",
                 ));
             } else if ui.view == View::Focus && ui.embed.is_none() {
-                rows.push(b(
-                    "Esc",
-                    "Back",
-                    "esc",
-                    "Leave Focus and return to your previous layout.",
-                ));
+                rows.push(b("Esc", "Back", "esc", "Return to your previous layout."));
             }
-            if ui.view != View::Tree && ui.view != View::Map {
+            if !matches!(ui.view, View::Desk | View::Tree) {
                 rows.push(b(
-                    "F4",
-                    "Tetris",
-                    "map",
-                    "Open the selected terminal's fitted workspace Tetris.",
+                    "F10",
+                    "Desk",
+                    "desk",
+                    "Return to the workspace sidebar and tabs.",
                 ));
             }
             rows.push(b(
@@ -551,6 +546,7 @@ pub fn activate(ui: &mut Ui, action: &str) -> Step {
             crate::context_menu::open_selected(ui);
             Step::Continue
         }
+        "desk" => press(ui, KeyCode::F(10), KeyModifiers::NONE),
         "map" => press(ui, KeyCode::F(4), KeyModifiers::NONE),
         "fullscreen" => press(ui, KeyCode::F(11), KeyModifiers::NONE),
         "checkpoint" => press(ui, KeyCode::F(5), KeyModifiers::NONE),

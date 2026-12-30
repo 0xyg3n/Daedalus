@@ -386,6 +386,11 @@ pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 pub struct Embed {
+    /// Background streams can size their own surface, never send input.
+    pub preview_access: Option<daedalus_tui::app::pane_access::PreviewAccess>,
+    pub preview_source: Option<(u16, u16)>,
+    // Retain the audited preview while this same stream is used for typing.
+    desk_return: Option<(Plan, daedalus_tui::app::pane_access::PreviewAccess)>,
     pub plan: Plan,
     pub mode: Mode,
     pub phase: Phase,
@@ -471,6 +476,9 @@ impl Embed {
         };
         let client = launch(&argv, plan.remote.as_ref())?;
         let mut embed = Self {
+            preview_access: None,
+            preview_source: None,
+            desk_return: None,
             argv: base_argv,
             retries: 0,
             retry_at: None,
@@ -515,6 +523,13 @@ impl Embed {
     fn restart(&mut self, argv: &[String], mode: Mode) {
         self.stop_client();
         let unsized_argv = argv.to_vec();
+        if let Some(size) = self.preview_source
+            && argv == self.plan.observe_argv
+        {
+            // An occupied slot fell back to Herdr observe, which clips at
+            // the requested size. Read the larger source and wrap locally.
+            self.viewport = size;
+        }
         let (rows, cols) = self.viewport;
         let tmux = self.is_tmux();
         let argv = if tmux {
@@ -548,6 +563,59 @@ impl Embed {
                 }
             }
             Err(_) => self.end("Could not start the stream client"),
+        }
+    }
+
+    pub fn preview_fits(&self) -> bool {
+        self.preview_access.is_some()
+            && (self.plan.adapter == "native-session" || self.argv != self.plan.observe_argv)
+    }
+
+    /// The normal backend attach action has independently verified this
+    /// exact session and generation. Reuse its stream, avoiding a race with
+    /// our own sizing client and a second PTY resize on the first click.
+    pub fn activate_preview(&mut self, plan: &Plan) -> bool {
+        if self.preview_access.is_none()
+            || self.plan.node != plan.node
+            || self.plan.adapter != plan.adapter
+            || plan.remote.is_some()
+            || matches!(self.phase, Phase::Ended(_))
+            || self.argv != plan.argv
+            || !plan.holders.is_empty()
+        {
+            return false;
+        }
+        self.mode = if plan.mode == "control" {
+            Mode::Control
+        } else {
+            Mode::Observe
+        };
+        let preview = std::mem::replace(&mut self.plan, plan.clone());
+        self.desk_return = self.preview_access.take().map(|guard| (preview, guard));
+        self.notice.clear();
+        true
+    }
+
+    pub fn resume_preview(&mut self) -> bool {
+        let Some((preview, mut guard)) = self.desk_return.take() else {
+            return false;
+        };
+        if self.argv != preview.argv || !self.live() || !guard.allowed() {
+            return false;
+        }
+        self.mode = Mode::Observe;
+        self.prefix = false;
+        self.plan = preview;
+        self.preview_access = Some(guard);
+        self.notice.clear();
+        true
+    }
+
+    pub fn fit_initial_native_frame(&mut self) {
+        // Native observe accepts sizes over its stream once connected.
+        // Its startup arguments alone only size a controlling client.
+        if self.plan.adapter == "native-session" && self.mode == Mode::Observe {
+            self.requested = (0, 0);
         }
     }
 
@@ -906,7 +974,11 @@ impl Embed {
 
     /// Raw bytes to the terminal. Only in control mode, only when live.
     pub fn send(&mut self, bytes: &[u8]) {
-        if self.mode != Mode::Control || !self.live() || bytes.is_empty() {
+        if self.preview_access.is_some()
+            || self.mode != Mode::Control
+            || !self.live()
+            || bytes.is_empty()
+        {
             return;
         }
         if self.is_tmux() {
@@ -949,6 +1021,9 @@ impl Embed {
     /// Forward a mouse event if the application asked for mouse reporting.
     /// Returns false when the event is outside the terminal or unused by it.
     pub fn mouse(&mut self, event: MouseEvent, scroll_rows: u64) -> bool {
+        if self.preview_access.is_some() {
+            return false;
+        }
         let Some((x, y, w, h)) = self.origin else {
             return false;
         };

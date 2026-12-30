@@ -70,21 +70,13 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         true,
     ));
     rows.push(item(
-        "focus",
-        "Expand focused pane",
-        "Expand this pane; F3 returns to your layout.",
-        "F3",
-        "Terminal",
-        true,
-    ));
-    rows.push(item(
         "fullscreen",
         if ui.fullscreen_from.is_some() {
             "Return from full screen"
         } else {
             "Full screen this pane"
         },
-        "Expand this exact pane. F11 or the Back button restores your Tetris layout.",
+        "Expand this exact pane. F11 or the Back button restores your layout.",
         "F11",
         "Terminal",
         true,
@@ -259,6 +251,14 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         "Open Tetris",
         "Show fitted pane layouts.",
         "F4",
+        "Workspace view",
+        true,
+    ));
+    rows.push(item(
+        "cube",
+        "Open Cube",
+        "Rotate between workspaces and terminals.",
+        "Alt+C",
         "Workspace view",
         true,
     ));
@@ -599,7 +599,15 @@ pub fn show(ui: &mut Ui, target: &str, x: u16, y: u16) {
     });
 }
 pub fn open_selected(ui: &mut Ui) {
-    let target = if ui.view == View::Tree {
+    let target = if ui.view == View::Desk {
+        ui.selected_terminal().map(|pane| {
+            ui.desk_scope
+                .as_ref()
+                .filter(|scope| ui.within_scope(&pane, scope))
+                .cloned()
+                .unwrap_or(pane)
+        })
+    } else if ui.view == View::Tree {
         ui.selected_row()
             .filter(|r| r.kind == crate::model::Kind::Node)
             .map(|r| r.id)
@@ -619,6 +627,11 @@ pub fn open(ui: &mut Ui, mouse: MouseEvent) {
     let tiles = ui.tiles();
     let target = (if ui.view == View::Map {
         crate::map_nav::context_target(ui, p)
+    } else if ui.view == View::Desk {
+        ui.desk_scopes
+            .iter()
+            .find(|(rect, _)| rect.contains(p))
+            .map(|(_, scope)| scope.clone())
     } else {
         None
     })
@@ -1078,7 +1091,7 @@ fn activate(ui: &mut Ui) -> Step {
             crate::switch_view(ui, View::Map)
         }
         "map" => crate::switch_view(ui, View::Map),
-        "focus" => crate::switch_view(ui, View::Focus),
+        "cube" => crate::switch_view(ui, View::Cube),
         "fullscreen" => {
             if ui.view == View::Map {
                 crate::map::choose(ui, &menu.target);
@@ -1104,19 +1117,7 @@ fn activate(ui: &mut Ui) -> Step {
             Step::Continue
         }
         "copy" => {
-            if let Some(text) = crate::select::text(ui) {
-                ui.status_error = crate::clipboard::write(
-                    &text,
-                    ui.settings.clipboard_write_limit_bytes as usize,
-                )
-                .is_err();
-                ui.status = if ui.status_error {
-                    "Copy failed"
-                } else {
-                    "Copied"
-                }
-                .into();
-            }
+            crate::select::copy(ui);
             Step::Continue
         }
         "menu" => Step::Send(crate::terminal_request(ui, &menu.target, &menu.target)),
@@ -1418,7 +1419,7 @@ mod tests {
     }
     #[test]
     fn local_menu_actions_change_the_expected_view_or_preference_and_keep_terminal_identity() {
-        for id in ["theme", "options", "map", "focus", "fit", "fullscreen"] {
+        for id in ["theme", "options", "map", "cube", "fit", "fullscreen"] {
             let mut ui = fixture();
             let palette = ui.theme.palette;
             let step = run(&mut ui, id);
@@ -1437,7 +1438,8 @@ mod tests {
                 }
                 "options" => assert!(ui.options.is_some()),
                 "map" | "fit" => assert_eq!(ui.view, View::Map),
-                "focus" | "fullscreen" => {
+                "cube" => assert_eq!(ui.view, View::Cube),
+                "fullscreen" => {
                     assert_eq!(ui.view, View::Focus);
                     assert!(ui.zoomed);
                     let Step::Send(request) = step else {

@@ -1396,14 +1396,35 @@ pub(crate) fn preview_screen(f: &mut Frame, screen: Rect, ui: &mut Ui, id: &str)
     let theme = ui.theme;
     f.render_widget(Block::default().style(theme.screen()), screen);
     let offset = ui.preview_offsets.get(id).copied().unwrap_or(0);
+    if ui.view == View::Desk
+        && offset == 0
+        && let Some(observer) = ui.observers.get_mut(id).filter(|e| e.live())
+    {
+        if observer.preview_fits() && screen.width >= 2 && screen.height >= 2 {
+            observer.resize(screen.height, screen.width);
+        }
+        observer.render(screen, f.buffer_mut(), &theme);
+        if let Some((x, y, w, h)) = observer.origin {
+            ui.screens
+                .push((Rect::new(x, y, w, h), id.into(), observer.rows.clone()));
+        }
+        return;
+    }
     let wall =
         offset == 0 && ui.view == View::Wall && ui.selected_terminal().as_deref() == Some(id);
     let recorded = match ui.previews.get(id) {
-        Some(preview) if preview.error.is_empty() && wall => {
-            // Read-only snapshots cannot resize the source terminal. Wrap
-            // the selected output instead of hiding its right-hand columns.
-            let rows = preview.wrapped_rows(screen.width, screen.height);
-            let y = screen.bottom() - rows.len() as u16;
+        Some(preview) if preview.error.is_empty() && (wall || ui.view == View::Desk) => {
+            // Scroll in visual rows. Map each segment to its original VT cells
+            // so copying also works before the pane has ever been attached.
+            let mut rows = preview.wrapped_rows(screen.width, screen.height.saturating_add(offset));
+            let skip =
+                usize::from(offset).min(rows.len().saturating_sub(usize::from(screen.height)));
+            rows.truncate(rows.len() - skip);
+            let y = if ui.view == View::Desk {
+                screen.y
+            } else {
+                screen.bottom() - rows.len() as u16
+            };
             let mut map = Vec::with_capacity(rows.len());
             for (i, (row, left, width)) in rows.into_iter().enumerate() {
                 embed::draw_screen(
@@ -1985,11 +2006,11 @@ pub(super) fn focus_screen(
 ) -> Option<(u16, u16)> {
     let theme = ui.theme;
     let Some(embed) = ui.embed.as_mut() else {
-        let mut title = "Focus".to_owned();
+        let mut title = "Terminal".to_owned();
         let mut lines = Vec::new();
         if known {
             if let Some(node) = ui.terminal_node(&ui.focus_target) {
-                title = format!("Focus · {}", session_name(node));
+                title = format!("Terminal · {}", session_name(node));
                 lines.push(session_meta(
                     node,
                     !ui.zoomed && ui.settings.agent_session_ids,
@@ -2067,7 +2088,7 @@ pub(super) fn focus_screen(
 /// A whole tab as its backend lays it out, scaled to `screen`: the focused
 /// terminal live in its place, the others as read-only previews. Each is
 /// framed and named; a click or an arrow moves Focus to another.
-fn split_panes(
+pub(super) fn split_panes(
     f: &mut Frame,
     screen: Rect,
     ui: &mut Ui,
@@ -2099,6 +2120,9 @@ fn split_panes(
             (u32::from(at.min(size)) * u32::from(room) / u32::from(size.max(1))) as u16,
         )
     };
+    let desk = ui.view == View::Desk;
+    let now = crate::model::utc_seconds();
+    let stale = ui.snapshot.activity_stale(now);
     let mut visible = std::collections::HashSet::new();
     let mut cursor = None;
     let mut most = 0;
@@ -2148,6 +2172,18 @@ fn split_panes(
             .width
             .saturating_sub(4 + width(&age) as u16 + width(&provider) as u16)
             as usize;
+        let signal = if desk {
+            nodes
+                .get(pane.id.as_str())
+                .map(|i| super::desk::Signal::of(&ui.snapshot.tree[*i], now, stale))
+                .unwrap_or_default()
+                .dot(&theme)
+        } else {
+            Span::styled(
+                node_icon(&theme, "pane", &state),
+                theme.fg(node_tone(&state, "pane")),
+            )
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_set(if here {
@@ -2163,10 +2199,8 @@ fn split_panes(
                         .fg(harness_icons::brand(ui, harness)
                             .map_or(Tone::Text, |brand| brand.tone())),
                 ),
-                Span::styled(
-                    format!("{} ", node_icon(&theme, "pane", &state)),
-                    theme.fg(node_tone(&state, "pane")),
-                ),
+                signal,
+                Span::raw(" "),
                 Span::styled(
                     fit(&title, room.saturating_sub(2), &theme),
                     if here {
@@ -2182,13 +2216,20 @@ fn split_panes(
             .style(theme.surface());
         let inner = block.inner(rect);
         f.render_widget(block, rect);
+        if desk && !here {
+            glow(f.buffer_mut(), rect, &theme, theme::VIOLET, 0.50);
+        }
         harness_icons::mark(
             ui,
             harness,
             Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(2), 1),
         );
         ui.pane_hits.push((rect, pane.id.clone()));
-        if here {
+        if desk {
+            ui.desk_sizes
+                .insert(pane.id.clone(), (inner.height, inner.width));
+        }
+        if here && (ui.view != View::Desk || ui.embed.is_some()) {
             cursor = focus_screen(f, inner, ui, true);
         } else {
             preview_screen(f, inner, ui, &pane.id);
@@ -2214,6 +2255,40 @@ fn split_panes(
         } else {
             (x + divider.area.width / 2, y)
         };
+        if desk && !theme.ascii {
+            let frame = divider.area;
+            let grip = if hovered {
+                theme.selected(1.0).patch(theme.fg(Tone::Accent))
+            } else {
+                theme.fg(Tone::Violet)
+            };
+            if divider.horizontal && frame.width == 2 && frame.height >= 3 {
+                for (i, pair) in ["╮╭", "⋮⋮", "╯╰"].iter().enumerate() {
+                    f.buffer_mut().set_string(
+                        x,
+                        y - 1 + i as u16,
+                        if hovered && i == 1 { "◀▶" } else { pair },
+                        grip,
+                    );
+                }
+                continue;
+            }
+            if !divider.horizontal && frame.width >= 5 {
+                // Use only the lower border of the upper pane. The row below
+                // belongs to the next terminal's title and native harness logo.
+                f.buffer_mut().set_string(
+                    x - 2,
+                    y,
+                    if hovered {
+                        "╴ ▲ ╶"
+                    } else {
+                        "╴ ◆ ╶"
+                    },
+                    grip,
+                );
+                continue;
+            }
+        }
         f.buffer_mut().set_string(
             x,
             y,

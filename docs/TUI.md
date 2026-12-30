@@ -4,6 +4,60 @@ Run `daedalus` to open the panel. The first launch opens setup. The panel runs t
 same executable as a local backend (`daedalus backend --stdio`) and never acts on a
 terminal it cannot identify exactly.
 
+## Desk
+
+After setup, Desk opens with a narrow sidebar. The numbers above the divider
+select workspaces. Below it, numbers select agents across workspaces. Hover over
+a number to see its name and status. A workspace or tab shows the most urgent
+state among its panes, including panes on other tabs in that workspace.
+
+| Indicator | State |
+|---|---|
+| Yellow ● | Working |
+| Red ● | Blocked |
+| Red ◉ | Input or permission requested explicitly |
+| Green ○ | Idle |
+| Pink ⊗ | Error |
+| Gray ◌ or · | Stale or unknown, respectively |
+
+Some backends report all requests as blocked. In that case the circle stays
+red and the expanded label reads **blocked**.
+
+- Click **»** or press `\` while browsing to expand or collapse the sidebar. Click **Agents / panes** to switch the lower list to the current tab's panes.
+- Click **⇄** or press **Alt+Left/Right** to dock the sidebar on either side. Drag its vertical edge to resize it. Drag the diamond between the lists to change their heights. These changes last for this run.
+- Click a number or use **Alt+1–9** to select a workspace. Click inside a terminal or press **Enter** to attach. Use **w** to watch. **Ctrl+]** then **D** detaches and leaves the process running.
+- Click **+** immediately below the last workspace number to open a shell in the server user’s home directory. Press **n** for folder, backend and tool choices.
+- The **+** after the tabs adds a Herdr tab or tmux window to the selected workspace. Enter a name, choose a shell or tool, then confirm. Native terminals use their existing split and workspace actions.
+- **Up/Down** switches workspaces and **Left/Right** switches tabs while browsing. Right-click a workspace, tab or pane for its actions.
+- **F10** returns to Desk. Click **Tree** for the full inventory. **[** and **]** switch between Desk and Tree. **F4** opens Tetris, **W** opens Wall and **Alt+C** opens Cube. Launch with `daedalus tui --restore-view` to open the saved layout directly.
+
+Desk fits each visible local Herdr pane to the space inside its borders, including
+panes you have never clicked. Moving a divider, resizing the window or expanding
+the sidebar updates the terminal sizes. Applications can redraw to fit the new
+dimensions. Other windows showing the same terminal may see that change too.
+
+Herdr requires a direct attachment slot to set the size. Desk reserves free slots
+while the panes are visible and releases them when you leave the tab or switch to
+Tree. Click a pane to type. Background panes receive no keystrokes or mouse input.
+If another client already has a slot, Desk observes that pane without taking over.
+Its application keeps the other client's dimensions and may wrap or scroll.
+
+Live streams replace periodic screen reads. Desk logs the opening read when
+access history is enabled and checks for blocks before processing new output.
+A brief lock on the access database freezes the last authorized frame. A denial
+or a lock lasting two seconds closes the preview. If a Herdr stream drops,
+Desk uses screen captures while limiting automatic restarts to one per minute
+for that pane. Reopening the tab requests a fresh connection.
+
+Local native streams can
+resize free terminals. Remote sessions, tmux and panes without a stream use
+periodic screen captures. Up to 48 background streams can run at once.
+
+When the backend
+has not reported a complete split layout, Desk fits the panes locally and waits
+for verified geometry before enabling divider drags. Idle clocks update once per second.
+Keyboard input, terminal output and backend responses trigger repaints independently.
+
 ## Pages
 
 | Group | Pages |
@@ -125,12 +179,11 @@ remain available.
 
 | View | Shows |
 |---|---|
+| Desk | Workspace and pane list with tabs above the selected terminal layout |
 | Tree | The full inventory |
-| Tiles | Selected workspace: a large terminal and companion previews |
 | Wall | Fleet overview, workspace badges and a selected terminal inspector |
 | Cube | One workspace per cube; rotate previews or type on the front face |
 | Tetris | Editable fitted panes, with optional comparison of two workspaces |
-| Focus | A terminal and its native tab layout beside the workspace tree |
 
 Workspace rows and terminal cards identify Codex, Claude, Grok, Hermes, Cursor,
 Pi and OpenCode with their bundled app logos. Logos occupy their own header slot;
@@ -147,8 +200,8 @@ Terminal uses the text fallback. No font pack or runtime image converter is need
 | `N` | New shell pane in the selected project |
 | `Ctrl+]` then `N` | New pane while attached |
 | `F1` | Search keyboard shortcuts |
-| `[` `]` | Previous / next view |
-| `z` | Toggle Focus |
+| `[` `]` | Switch between Desk and Tree |
+| `F11`, `z` while browsing | Toggle fullscreen and return to the same layout |
 | `/` | Search |
 | `o` | Switch between latest-activity and layout order |
 | Enter, `m` | Terminal menu |
@@ -156,7 +209,7 @@ Terminal uses the text fallback. No font pack or runtime image converter is need
 | `a` | Attach and type; Ctrl+] then D detaches and the terminal keeps running |
 | `f` | Fork the agent conversation |
 | `d` | Duplicate the view of the same terminal |
-| `p`, `P` | Pin to Tiles; show pinned only |
+| `p`, `P` | Pin a terminal or show pinned only |
 | `c` | Save a checkpoint |
 | `t` | Route a Telegram chat to this terminal |
 | `L` | Save the layout |
@@ -374,7 +427,7 @@ for fields, startup-selection behavior and the corresponding CLI.
 | `list_page_rows` | `10` | 1–1000 rows per list/search/shortcut PageUp/Down or dialog details page |
 | `details_page_rows` | `8` | 1–1000 rows per Alt+PageUp/Down in the details panel |
 | `options_page_items` | `5` | 1–1000 items per Options PageUp/Down |
-| `mouse_scroll_rows` | `3` | 1–1000 rows per local list, shortcut, details, Focus outline or output-dialog wheel step |
+| `mouse_scroll_rows` | `3` | 1–1000 rows per local list, shortcut, details, workspace outline or output-dialog wheel step |
 | `choice_wheel_items` | `1` | 1–1000 items per Options or chooser wheel step |
 | `search_query_limit_chars` | `1024` | 1–16384 Unicode characters per list, command or terminal-switcher query |
 | `shortcut_query_limit_chars` | `160` | 1–16384 Unicode characters per shortcut query |
@@ -405,6 +458,12 @@ history from any other user's pane or adopt an unmanaged terminal.
 or `inherit`. Set it to `true` with automatic discovery off for native-only
 discovery; `inherit` preserves the earlier automatic-discovery behavior.
 
+In Desk, drag over terminal text and release to copy it. Dragging in another
+pane keeps input in the active terminal. A single click enters the pane on
+release. Double-click a word or path to select and copy it. The same copy
+gestures work in the expanded pane. Use Shift+drag if the application has
+captured the mouse and your terminal passes the gesture through.
+
 Clipboard copy refuses text above its saved limit and shows the reason instead of
 copying a shortened selection. Soft-wrapped terminal rows copy as one line,
 including spaces at the wrap; explicit line breaks remain. Selecting either half
@@ -412,8 +471,9 @@ of a wide character copies the whole character. Windows counts UTF-16 bytes incl
 terminator; other platforms count UTF-8 text bytes before OSC 52 encoding. The
 paste limit bounds the Windows clipboard buffer read by explicit paste shortcuts;
 terminal-managed paste on other platforms keeps its own handling.
-On Unix, the copy notice confirms that the request was sent to the terminal;
-clipboard access still depends on that terminal's OSC 52 support and settings.
+Local Linux sessions try `wl-copy` on Wayland or `xclip` on X11. On Unix,
+the fallback sends an OSC 52 request to the terminal. The terminal must allow
+clipboard writes for that request to work.
 
 Environment overrides:
 
@@ -433,17 +493,16 @@ character version. Inside Herdr, enable `kitty_graphics`. A key press, click,
 scroll or paste removes the image. The screensaver is always glitch art in
 character cells: scanlines, a color split, a rolling light and short glitch bursts.
 
-## Resize panes in Focus
+## Resize panes in Desk
 
-When Focus shows a split tab, drag a shared pane border marked with **↔** or
+When Desk shows a split tab, drag a shared pane border marked with **↔** or
 **↕**. An accent guide previews the new boundary; release applies one resize to
 the actual tmux/Herdr panes. **Esc** cancels. The original layout stays visible
 until the backend reports its updated geometry.
 
-In Observe mode, **Alt+Left/Right** moves the nearest selected vertical divider
-two native columns; **Alt+Up/Down** moves a horizontal divider one native row.
-While attached, use **Ctrl+]**, then **Alt+arrow** so ordinary terminal keys keep
-going to the application. Zoom out with **Z** to expose split dividers.
+While attached, use **Ctrl+]** then **Alt+Left/Right** to move a vertical divider
+two native columns or **Alt+Up/Down** to move a horizontal divider one native row.
+While browsing, **Alt+Left/Right** moves the sidebar.
 
 This changes the backend's shared pane layout, so other views of that tab see the
 same sizes. It does not resize only Daedalus's Details panel. Both exact terminal
@@ -484,9 +543,9 @@ background monitoring service is installed.
 
 ## Workspace overview and updates
 
-Focus keeps a scrollable workspace outline beside the terminal (or above it on
-narrow screens). Click a terminal to watch it; its previous terminal keeps running.
-Branches collapse independently. Small terminals retain the terminal-only view.
+Desk keeps the numbered workspace list beside the active tab. Use Tree to
+expand individual branches. **F11** enlarges one pane and returns to the layout
+you were using. Old Focus and Tiles bookmarks open their terminal in Desk.
 
 In Workspaces, **W** opens all terminals in Wall and **B** limits the Wall to
 terminals reporting working or blocked. The **All / Working / Pinned** buttons
@@ -502,25 +561,18 @@ with arrows, PageUp/PageDown or Home/End.
 Updates require explicit approval; the startup check can be disabled with
 `DAEDALUS_UPDATE_CHECK=0`. See [installation](INSTALL.md#update-and-removal).
 
-Tiles uses the full workspace width for one large selected screen and a paged
-strip of companion terminals from the same workspace. `+` and `-` adjust companion
-size; PageUp/PageDown selects the next group. Workspace tabs and Alt+Up/Down
-switch workspaces in Tiles and Wall. Wall uses compact previews for the overview and, on wide terminals,
+Wall uses compact previews for the overview and, on wide terminals,
 a separate enlarged screen for the selected terminal. Its overview cards stay
 compact even when only a few terminals exist. The selected screen gets most of
 the width. Its read-only preview wraps wide output with the original colors; it
 does not resize the source terminal. Attaching fits Herdr to the selected screen,
-including when the layout changes before the first frame arrives. Focus shows harness icons and
-explicit colored status labels in its persistent workspace outline.
+including when the layout changes before the first frame arrives.
 
-Terminal status labels use green for working, amber for blocked, muted text for
-idle, rose for errors and faint text for unknown state. Status and recency are
-separate: a recently selected terminal is not necessarily working. Focus and
-sidebar entries show these labels, and terminal cards use the same state colors.
+Desk shows status circles independently of the most recently selected terminal.
 The contextual footer shows each primary action once, with Type and Watch
 shortcuts taken from the terminal action registry. F2 opens the remaining actions.
 
-Focus separates human session names from identity details. Workspace views label
+Workspace views label
 the observed agent conversation as **SID:**, independently of terminal, window
 or pane IDs. Cards and outlines fit the available width; the selected terminal's
 status and identity hover text retain the full reported value where space permits.
@@ -534,7 +586,7 @@ IDs are never inferred from terminal output, titles or terminal generations.
 **Interface settings → Agent session IDs in views** controls these compact labels.
 Dedicated agent-session hierarchy nodes and Details remain available when compact
 labels are off. A hierarchy prefix without full metadata is marked with an ellipsis.
-Zoomed Focus reserves one identity row above the terminal when these labels are
+Fullscreen reserves one identity row above the terminal when these labels are
 enabled. Its reported viewport and mouse origin exclude that row; disabling the
 labels restores the whole-pane terminal.
 Terminal entries also show harness, pane and reported profile/model text beneath
@@ -542,27 +594,13 @@ the name when space permits; the selected entry can add its reported topic.
 Hover a terminal for its full name and metadata.
 The selected terminal's folder and session context sit above its screen, and
 Workspace Tree expands the selected terminal's metadata on a separate line.
-Focus adjusts sidebar width while reserving at least 50 columns for the terminal;
-short or narrow outlines fall back to compact entries. Scrolling reveals whole
-entries so a selected session's detail lines stay together.
-
-Focus uses the same full node hierarchy, ordering, search and collapse state as
-Workspace Tree, including agent-session children and other reported nodes.
-Click a disclosure arrow to expand or collapse children; clicking the pane name
-watches that pane. Clicking an agent-session child watches its parent pane.
-Hierarchy connectors continue through the extra metadata lines.
-
 ## Type without changing layouts
 
 In Cube, click a face once to select and attach it; click empty space outside the
 faces to detach without leaving Cube. Faces too small to type into refuse attachment.
-In Tiles and Wall, select a terminal and press **a** or double-click its card.
-Tiles and Wall also allow clicking inside the selected screen to attach.
-Input and live output stay in that layout;
-Daedalus does not substitute the backend's native split layout. **w** opens a
-read-only stream in the same place. **z** explicitly opens Focus. **F11**
-fills the screen with the selected terminal and returns to the previous layout;
-the same key works while attached.
+In Desk, click a pane or press **a** to attach. In Wall, press **a** or
+double-click a card. **w** opens a read-only stream in place. Press **F11** to
+fill the screen and again to return, including while attached.
 
 The selected screen shows **INPUT HERE** while controlling. Ordinary keys go to
 that terminal. Press **Ctrl+]**, then **D** to detach, **O** to observe, or **[** / **]**
@@ -572,7 +610,7 @@ stream; it does not silently send input to the new terminal. Press **a** when
 ready to type there. Detached terminal processes keep running.
 
 Input pauses if the window is too small to show the selected screen. In Cube,
-Tiles and Wall, arrows then switch terminals directly, **Esc** detaches, and
+Desk and Wall, arrows then switch terminals directly, **Esc** detaches, and
 **Ctrl+K** opens the terminal switcher. Cube resize keys also work while paused.
 Enlarge the window to continue typing, or use **Ctrl+] then D** to detach.
 tmux keeps its native size by default
@@ -615,7 +653,7 @@ geometry. Tetris adopts observed native changes and retains local edits while
 the backend layout is unchanged.
 
 Click a pane or press **a** to attach. The mouse wheel scrolls that terminal.
-**F3** toggles Focus, and **F11** fills the screen with the selected pane and
+**F11** fills the screen with the selected pane and
 returns to its exact arrangement. Fullscreen preserves the input stream and
 mode. On Unix, **Open in native client** opens a separate viewer. **F11** or
 **Ctrl+] then D** closes the viewer and returns to Daedalus.
@@ -676,7 +714,6 @@ targets the selected terminal. Reopen the menu if that terminal changes.
 | --- | --- |
 | Type in pane | Attaches keyboard input to the selected terminal. |
 | Watch read-only | Follows the terminal without forwarding input. |
-| Expand focused pane | Opens Focus for the selected pane. F3 returns to the previous view. |
 | Full screen this pane / Return from full screen | Expands the exact pane or restores its previous layout and stream. Also available with F11. |
 | Copy selected text | Copies text selected in this pane. Select with Shift+drag first. |
 | Quick checkpoint | Saves a private session reference and visible output. Also available with F5. |
@@ -708,7 +745,7 @@ targets the selected terminal. Reopen the menu if that terminal changes.
 | Open saved layout… | Restores a named arrangement. |
 | Organize project | Opens workspace or tab organization commands for supported backends. |
 | Rename terminal | Gives the selected pane a recognizable label. |
-| Pin or unpin in Tiles | Keeps the selected terminal prominent in Tiles and saved layouts. |
+| Pin or unpin | Keeps the selected terminal in pinned views and saved layouts. |
 | Change theme colors | Cycles the five color palettes. |
 | Display options | Opens palette, motion, background, panels and control-bar settings. |
 | Full terminal menu | Opens the complete command menu for the exact terminal. |
