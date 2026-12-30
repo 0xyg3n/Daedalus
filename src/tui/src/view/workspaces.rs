@@ -2229,7 +2229,19 @@ pub(super) fn split_panes(
             ui.desk_sizes
                 .insert(pane.id.clone(), (inner.height, inner.width));
         }
-        if here && (ui.view != View::Desk || ui.embed.is_some()) {
+        let history = desk
+            && here
+            && ui.embed.as_ref().is_some_and(|e| e.desk_watch())
+            && ui
+                .preview_offsets
+                .get(&pane.id)
+                .copied()
+                .unwrap_or_default()
+                > 0;
+        if here && !history && (!desk || ui.embed.is_some()) {
+            if desk {
+                ui.preview_offsets.remove(&pane.id);
+            }
             cursor = focus_screen(f, inner, ui, true);
         } else {
             preview_screen(f, inner, ui, &pane.id);

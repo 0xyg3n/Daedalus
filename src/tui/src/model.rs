@@ -2255,9 +2255,18 @@ impl Ui {
     pub fn release_input(&mut self) {
         if let Some(mut stream) = self.embed.take()
             && self.view == View::Desk
-            && stream.resume_preview()
         {
-            self.observers.insert(stream.plan.node.clone(), stream);
+            let node = stream.plan.node.clone();
+            self.preview_offsets.remove(&node);
+            stream.return_to_live();
+            if stream.resume_preview() {
+                self.observers.insert(node, stream);
+            } else {
+                // A foreground attachment started before the first preview
+                // still needs one authorized capture when it returns to Desk.
+                self.desk_attempts.remove(&node);
+                self.last_preview = None;
+            }
         }
     }
     pub fn move_tile(&mut self, delta: isize) {

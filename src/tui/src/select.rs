@@ -177,11 +177,13 @@ pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
 }
 
 fn screen<'a>(ui: &'a Ui, id: &str) -> Option<&'a vt100::Screen> {
+    if ui.view == View::Desk && ui.preview_offsets.get(id).copied().unwrap_or_default() > 0 {
+        return ui.previews.get(id).map(|p| p.screen.screen());
+    }
     if let Some(embed) = ui.embed.as_ref().filter(|embed| embed.plan.node == id) {
         return Some(embed.parser.screen());
     }
     if ui.view == View::Desk
-        && ui.preview_offsets.get(id).copied().unwrap_or_default() == 0
         && let Some(observer) = ui.observers.get(id).filter(|e| e.live())
     {
         return Some(observer.parser.screen());

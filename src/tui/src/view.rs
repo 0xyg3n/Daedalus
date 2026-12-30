@@ -543,7 +543,9 @@ pub fn draw(f: &mut Frame, ui: &mut Ui) {
         }
     }
     if workspaces && ui.view.grid() {
-        if let Some(embed) = &ui.embed {
+        if let Some(embed) = &ui.embed
+            && !(ui.view == View::Desk && embed.desk_watch())
+        {
             ui.preview_targets.retain(|id| id != &embed.plan.node);
         }
         if let Some(screen) = ui.inline_screen {
@@ -553,7 +555,9 @@ pub fn draw(f: &mut Frame, ui: &mut Ui) {
             }
         } else if let Some(embed) = ui.embed.as_mut() {
             embed.origin = None;
-            ui.status = "Input paused: enlarge the terminal window to see the selected pane. Ctrl+] then D detaches.".into();
+            if !embed.desk_watch() {
+                ui.status = "Input paused: enlarge the terminal window to see the selected pane. Ctrl+] then D detaches.".into();
+            }
         }
     }
     present(f, ui, area, content, cursor, Some(rows[2]));
