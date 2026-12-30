@@ -1117,19 +1117,7 @@ fn activate(ui: &mut Ui) -> Step {
             Step::Continue
         }
         "copy" => {
-            if let Some(text) = crate::select::text(ui) {
-                ui.status_error = crate::clipboard::write(
-                    &text,
-                    ui.settings.clipboard_write_limit_bytes as usize,
-                )
-                .is_err();
-                ui.status = if ui.status_error {
-                    "Copy failed"
-                } else {
-                    "Copied"
-                }
-                .into();
-            }
+            crate::select::copy(ui);
             Step::Continue
         }
         "menu" => Step::Send(crate::terminal_request(ui, &menu.target, &menu.target)),

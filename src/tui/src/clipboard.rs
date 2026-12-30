@@ -1,5 +1,5 @@
 //! Clipboard shortcuts. Windows reads and writes the system clipboard.
-//! Other platforms copy with the terminal's OSC 52 sequence.
+//! Linux prefers the local desktop clipboard. Unix can also send OSC 52.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[cfg(windows)]
@@ -129,7 +129,7 @@ pub fn read(_limit: usize) -> Result<zeroize::Zeroizing<String>, &'static str> {
 }
 
 #[cfg(all(windows, not(test)))]
-pub fn write(text: &str, limit: usize) -> Result<(), &'static str> {
+pub fn write(text: &str, limit: usize) -> Result<&'static str, &'static str> {
     use windows_sys::Win32::{
         Foundation::{GlobalFree, HANDLE},
         System::{
@@ -189,19 +189,80 @@ pub fn write(text: &str, limit: usize) -> Result<(), &'static str> {
         }
         // Ownership transfers to Windows only on successful SetClipboardData.
         std::mem::forget(allocation);
-        Ok(())
+        Ok(COPY_STATUS)
+    }
+}
+
+// A detached clipboard owner may retain its output descriptors. Never
+// capture them or wait for the owner. Bound the initial handoff as well.
+#[cfg(all(target_os = "linux", not(test)))]
+fn desktop_copy(text: &str) -> bool {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let has = |name| std::env::var_os(name).is_some_and(|s| !s.is_empty());
+    if has("SSH_CONNECTION") || has("SSH_TTY") {
+        return false;
+    }
+    let mut command = if has("WAYLAND_DISPLAY") {
+        Command::new("wl-copy")
+    } else if has("DISPLAY") {
+        let mut cmd = Command::new("xclip");
+        cmd.args(["-selection", "clipboard", "-in"]);
+        cmd
+    } else {
+        return false;
+    };
+    let Ok(mut child) = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let mut pipe = child.stdin.take().expect("piped clipboard input");
+    let bytes = text.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || pipe.write_all(&bytes).is_ok());
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return false;
+                }
+                while !writer.is_finished() && start.elapsed() < Duration::from_millis(350) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                return writer.is_finished() && writer.join().unwrap_or(false);
+            }
+            Ok(None) if start.elapsed() < Duration::from_millis(350) => {
+                std::thread::sleep(Duration::from_millis(3))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
     }
 }
 
 #[cfg(all(unix, not(test)))]
-pub fn write(text: &str, limit: usize) -> Result<(), &'static str> {
+pub fn write(text: &str, limit: usize) -> Result<&'static str, &'static str> {
     use std::io::Write;
     utf8_text(text, limit)?;
+    #[cfg(target_os = "linux")]
+    if desktop_copy(text) {
+        return Ok("Copied");
+    }
     let payload = crate::embed::b64_encode(text.as_bytes());
     let mut out = std::io::stdout().lock();
     write!(out, "\x1b]52;c;{payload}\x1b\\").map_err(|_| "Could not copy")?;
     out.flush().map_err(|_| "Could not copy")?;
-    Ok(())
+    Ok(COPY_STATUS)
 }
 
 #[cfg(unix)]
@@ -217,13 +278,13 @@ fn utf8_text(text: &str, limit: usize) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
-pub fn write(text: &str, limit: usize) -> Result<(), &'static str> {
+pub fn write(text: &str, limit: usize) -> Result<&'static str, &'static str> {
     // Check the production encoding policy without changing a user's clipboard.
     #[cfg(windows)]
     utf16_text(text, limit)?;
     #[cfg(unix)]
     utf8_text(text, limit)?;
-    Ok(())
+    Ok(COPY_STATUS)
 }
 
 #[cfg(test)]

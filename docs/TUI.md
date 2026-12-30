@@ -42,7 +42,14 @@ Tree. Click a pane to type. Background panes receive no keystrokes or mouse inpu
 If another client already has a slot, Desk observes that pane without taking over.
 Its application keeps the other client's dimensions and may wrap or scroll.
 
-Access history and per-terminal blocks remain active. Local native streams can
+Live streams replace periodic screen reads. Desk logs the opening read when
+access history is enabled and checks for blocks before processing new output.
+A brief lock on the access database freezes the last authorized frame. A denial
+or a lock lasting two seconds closes the preview. If a Herdr stream drops,
+Desk uses screen captures while limiting automatic restarts to one per minute
+for that pane. Reopening the tab requests a fresh connection.
+
+Local native streams can
 resize free terminals. Remote sessions, tmux and panes without a stream use
 periodic screen captures. Up to 48 background streams can run at once.
 
@@ -451,6 +458,12 @@ history from any other user's pane or adopt an unmanaged terminal.
 or `inherit`. Set it to `true` with automatic discovery off for native-only
 discovery; `inherit` preserves the earlier automatic-discovery behavior.
 
+In Desk, drag over terminal text and release to copy it. Dragging in another
+pane keeps input in the active terminal. A single click enters the pane on
+release. Double-click a word or path to select and copy it. The same copy
+gestures work in the expanded pane. Use Shift+drag if the application has
+captured the mouse and your terminal passes the gesture through.
+
 Clipboard copy refuses text above its saved limit and shows the reason instead of
 copying a shortened selection. Soft-wrapped terminal rows copy as one line,
 including spaces at the wrap; explicit line breaks remain. Selecting either half
@@ -458,8 +471,9 @@ of a wide character copies the whole character. Windows counts UTF-16 bytes incl
 terminator; other platforms count UTF-8 text bytes before OSC 52 encoding. The
 paste limit bounds the Windows clipboard buffer read by explicit paste shortcuts;
 terminal-managed paste on other platforms keeps its own handling.
-On Unix, the copy notice confirms that the request was sent to the terminal;
-clipboard access still depends on that terminal's OSC 52 support and settings.
+Local Linux sessions try `wl-copy` on Wayland or `xclip` on X11. On Unix,
+the fallback sends an OSC 52 request to the terminal. The terminal must allow
+clipboard writes for that request to work.
 
 Environment overrides:
 

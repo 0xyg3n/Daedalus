@@ -3036,7 +3036,7 @@ impl Source for NativeSource {
         use crate::core::identity::Backend;
         let id = terminals::identity(pane).ok()?;
         // The capture just performed the normal access check and recorded
-        // the read. The live client also checks for revocation between polls.
+        // the read. The live client checks for revocation before each pump.
         (id.backend != Backend::Tmux).then_some(id)
     }
     fn previews(&mut self, targets: &[Value], rows: usize, visible: bool) -> Vec<Result<String>> {

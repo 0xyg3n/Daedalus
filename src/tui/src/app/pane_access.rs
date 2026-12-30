@@ -37,10 +37,20 @@ fn enabled(con: &Connection) -> Result<bool> {
     )
     .map_err(|e| e.to_string())
 }
-/// Live previews still require the regular verified, audited backend capture.
-/// Recheck revocation locally between those captures without reopening SQLite
+#[derive(Debug, PartialEq, Eq)]
+pub enum PreviewDecision {
+    Allow,
+    Pause,
+    Deny,
+}
+
+/// A verified, audited backend capture opens the live preview. Check the
+/// generation and revocation locally thereafter without reopening SQLite
 /// or writing a history event for each individual terminal frame.
 pub struct PreviewAccess {
+    identity: String,
+    audit_on_enable: bool,
+    locked_since: Option<std::time::Instant>,
     path: PathBuf,
     target: String,
     connection: Option<Connection>,
@@ -53,32 +63,78 @@ impl PreviewAccess {
     pub fn new(id: &TerminalId) -> Result<Self> {
         id.validate().map_err(str::to_owned)?;
         Ok(Self {
+            audit_on_enable: false,
+            locked_since: None,
+            identity: serde_json::to_string(id).map_err(|e| e.to_string())?,
             path: database()?,
             target: target_key(id)?,
             connection: None,
         })
     }
+    pub fn matches(&self, key: &str) -> bool {
+        self.identity == key
+    }
     pub fn allowed(&mut self) -> bool {
+        self.check() == PreviewDecision::Allow
+    }
+    pub fn check(&mut self) -> PreviewDecision {
+        use PreviewDecision::*;
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
         if self.connection.is_none() {
             match existing(&self.path) {
-                Ok(None) => return true,
+                Ok(None) => {
+                    self.audit_on_enable = true;
+                    return Allow;
+                }
                 Ok(Some(con)) => {
-                    if con
-                        .busy_timeout(std::time::Duration::from_millis(30))
-                        .is_err()
-                    {
-                        return false;
+                    // A frame must never block behind N independent busy timeouts.
+                    if con.busy_timeout(std::time::Duration::ZERO).is_err() {
+                        return Deny;
                     }
                     self.connection = Some(con);
                 }
-                Err(_) => return false,
+                Err(_) => return Deny,
             }
         }
-        let Some(con) = self.connection.as_ref() else {
-            return false;
+        let Some(con) = self.connection.as_mut() else {
+            return Deny;
         };
-        con.prepare_cached("SELECT NOT (EXISTS(SELECT 1 FROM settings WHERE enabled=1) AND EXISTS(SELECT 1 FROM rules WHERE target=?1))")
-            .and_then(|mut q|q.query_row([&self.target],|row|row.get(0))).unwrap_or(false)
+        let decision = con.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE enabled=1), EXISTS(SELECT 1 FROM rules WHERE target=?1)"
+        ).and_then(|mut q| q.query_row([&self.target], |row| {
+            Ok((row.get::<_,bool>(0)?,row.get::<_,bool>(1)?))
+        }));
+        match decision {
+            Err(e) if matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)) => {
+                // Freeze the last permitted frame until access can be checked.
+                // Never consume new output while a writer holds the database.
+                let at = self
+                    .locked_since
+                    .get_or_insert_with(std::time::Instant::now);
+                if at.elapsed() < std::time::Duration::from_secs(2) {
+                    Pause
+                } else {
+                    Deny
+                }
+            }
+            Err(_) | Ok((true, true)) => Deny,
+            Ok((tracking, _)) => {
+                self.locked_since = None;
+                // The opening capture was audited. If history is enabled later,
+                // log the already-open stream once without a new attachment.
+                if tracking && self.audit_on_enable {
+                    let Ok(id) = serde_json::from_str::<TerminalId>(&self.identity) else {
+                        return Deny;
+                    };
+                    let pane = format!("{:?} {}", id.backend, &self.target[..8]);
+                    if Read::record_on(con, &self.target, "preview", "read", &pane).is_err() {
+                        return Deny;
+                    }
+                }
+                self.audit_on_enable = !tracking;
+                Allow
+            }
+        }
     }
 }
 
@@ -125,8 +181,22 @@ impl Read {
         Ok(Some(read))
     }
     pub(crate) fn record(mut self, outcome: &str) -> Result<()> {
-        let tx = self
-            .con
+        Self::record_on(
+            &mut self.con,
+            &self.target,
+            self.operation,
+            outcome,
+            &self.pane,
+        )
+    }
+    fn record_on(
+        con: &mut Connection,
+        target: &str,
+        operation: &str,
+        outcome: &str,
+        pane: &str,
+    ) -> Result<()> {
+        let tx = con
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         // Coalesce polling previews. Store a generation fingerprint, never screen text or host paths.
@@ -136,7 +206,7 @@ impl Read {
             "INSERT INTO events(target,operation,outcome,pane,at)
              SELECT ?1,?2,?3,?4,unixepoch() WHERE NOT EXISTS(SELECT 1 FROM events
              WHERE target=?1 AND operation=?2 AND outcome=?3 AND at>unixepoch()-10)",
-            params![self.target, self.operation, outcome, self.pane],
+            params![target, operation, outcome, pane],
         )
         .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM events WHERE seq <= (SELECT seq FROM events ORDER BY seq DESC LIMIT 1 OFFSET 2048)",[]).map_err(|e|e.to_string())?;
@@ -268,8 +338,17 @@ mod stream_tests {
         let path =
             std::env::temp_dir().join(format!("daedalus-preview-access-{}", std::process::id()));
         let mut guard = PreviewAccess {
+            identity: serde_json::to_string(&TerminalId {
+                backend: crate::core::identity::Backend::Herdr,
+                endpoint: "fixture".into(),
+                pane: "p1".into(),
+                generation: "g1".into(),
+            })
+            .unwrap(),
+            audit_on_enable: false,
+            locked_since: None,
             path: path.join("access.sqlite3"),
-            target: "one".into(),
+            target: "0123456789".into(),
             connection: None,
         };
         assert!(guard.allowed());
@@ -277,9 +356,23 @@ mod stream_tests {
         con.execute_batch("INSERT INTO settings VALUES(1); INSERT INTO rules VALUES('other');")
             .unwrap();
         assert!(guard.allowed());
-        con.execute("INSERT INTO rules VALUES('one')", []).unwrap();
+        assert_eq!(
+            con.query_row("SELECT count(*) FROM events", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        con.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(guard.check(), PreviewDecision::Pause);
         assert!(!guard.allowed());
-        con.execute("DELETE FROM rules WHERE target='one'", [])
+        con.execute_batch("ROLLBACK").unwrap();
+        assert!(guard.allowed());
+        con.execute_batch("BEGIN EXCLUSIVE; INSERT INTO rules VALUES('0123456789')")
+            .unwrap();
+        assert_eq!(guard.check(), PreviewDecision::Pause);
+        con.execute_batch("COMMIT").unwrap();
+        assert!(!guard.allowed());
+        con.execute("DELETE FROM rules WHERE target='0123456789'", [])
             .unwrap();
         assert!(guard.allowed());
         drop(guard);

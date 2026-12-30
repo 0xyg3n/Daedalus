@@ -10,6 +10,30 @@ use daedalus_tui::{
     core::identity::{Backend, TerminalId},
 };
 use serde_json::Value;
+use std::time::{Duration, Instant};
+
+const RECONNECT_DELAY: Duration = Duration::from_secs(60);
+
+/// A verified live connection already supplies the current screen. Asking the
+/// backend to capture it again races the stream and can tear it down on error.
+pub fn needs_capture(ui: &Ui, node: &str) -> bool {
+    ui.view != View::Desk
+        || ui.preview_offsets.get(node).copied().unwrap_or_default() > 0
+        || ui
+            .observers
+            .get(node)
+            .is_none_or(|e| matches!(e.phase, Phase::Ended(_)))
+}
+
+fn allow_launch(ui: &mut Ui, node: &str, now: Instant) -> bool {
+    ui.desk_attempts
+        .retain(|_, last| now.duration_since(*last) < RECONNECT_DELAY);
+    if ui.desk_attempts.contains_key(node) || ui.desk_attempts.len() >= PREVIEW_LIMIT {
+        return false;
+    }
+    ui.desk_attempts.insert(node.into(), now);
+    true
+}
 
 fn plan(node: &str, id: &TerminalId) -> Option<Plan> {
     id.validate().ok()?;
@@ -74,17 +98,34 @@ fn enabled(ui: &Ui) -> bool {
         && ui.remote.is_none()
         && !ui.snapshot.demo
         && ui.saver.since.is_none()
+        && !ui.snapshot.freshness.starts_with("STALE")
+        && !ui.snapshot.freshness.starts_with("CHECKING")
 }
 
 /// Invoked only for a successful, authorized backend preview. Keep the
 /// snapshot until the observer delivers a frame, or if it can't connect.
 pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
+    // A scrollback read or late reply must never replace a healthy stream.
+    // The local guard checks revocation on every pump independently.
+    if ui
+        .observers
+        .get(node)
+        .is_some_and(|e| !matches!(e.phase, Phase::Ended(_)))
+    {
+        return;
+    }
     let identity = serde_json::from_value::<TerminalId>(item["observer"].clone()).ok();
-    let Some(id) = identity.filter(|_| {
+    let Some(id) = identity.filter(|id| {
         enabled(ui)
             && item["text"].is_string()
             && ui.preview_targets.iter().any(|key| key == node)
-            && ui.terminal_node(node).is_some_and(|n| !n.conflicted)
+            && ui.terminal_node(node).is_some_and(|n| {
+                !n.conflicted
+                    && serde_json::from_str::<TerminalId>(&n.terminal_key)
+                        .ok()
+                        .as_ref()
+                        == Some(id)
+            })
             && ui.preview_offsets.get(node).copied().unwrap_or_default() == 0
     }) else {
         ui.observers.remove(node);
@@ -109,13 +150,6 @@ pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
         .map_or((rows.max(50), cols.max(160)), |pane| {
             (pane.h.clamp(2, 1000), pane.w.clamp(2, 1000))
         });
-    if let Some(old) = ui.observers.get_mut(node)
-        && old.plan.server == id.endpoint
-        && old.plan.terminal == id.generation
-    {
-        old.preview_source = Some(source);
-        return;
-    }
     ui.observers.remove(node);
     if ui.observers.len() >= PREVIEW_LIMIT {
         return;
@@ -129,6 +163,9 @@ pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
     let Some(plan) = plan(node, &id) else {
         return;
     };
+    if id.backend == Backend::Herdr && !allow_launch(ui, node, Instant::now()) {
+        return;
+    }
     if let Ok(mut observer) = Embed::start(plan, rows, cols) {
         observer.fit_initial_native_frame();
         observer.preview_access = Some(access);
@@ -138,33 +175,44 @@ pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
 }
 
 pub fn prune(ui: &mut Ui) {
-    if !enabled(ui) {
-        ui.observers.clear();
-        return;
+    if ui.page != WORKSPACES || ui.view != View::Desk {
+        ui.desk_attempts.clear();
     }
-    ui.observers.retain(|node, _| {
-        ui.preview_targets.contains(node)
-            && ui.preview_offsets.get(node).copied().unwrap_or_default() == 0
-            && ui
-                .snapshot
-                .tree
-                .iter()
-                .any(|n| n.id == *node && !n.conflicted)
+    let active = enabled(ui);
+    ui.observers.retain(|node, stream| {
+        let keep = active
+            && ui.preview_targets.contains(node)
+            && ui.snapshot.tree.iter().any(|n| {
+                n.id == *node
+                    && !n.conflicted
+                    && stream
+                        .preview_access
+                        .as_ref()
+                        .is_some_and(|guard| guard.matches(&n.terminal_key))
+            });
+        if !keep {
+            ui.previews.remove(node);
+        }
+        keep
     });
 }
 
 pub fn pump(ui: &mut Ui) -> bool {
     let mut dirty = false;
     ui.observers.retain(|node, observer| {
-        if observer
-            .preview_access
-            .as_mut()
-            .is_some_and(|access| !access.allowed())
-        {
-            ui.previews.remove(node);
-            ui.last_preview = None;
-            dirty = true;
-            return false;
+        use daedalus_tui::app::pane_access::PreviewDecision;
+        match observer.preview_access.as_mut().map(|g| g.check()) {
+            Some(PreviewDecision::Allow) => {}
+            Some(PreviewDecision::Pause) => return true,
+            Some(PreviewDecision::Deny) | None => {
+                ui.previews.insert(
+                    node.clone(),
+                    crate::model::Preview::new("", "Preview access unavailable"),
+                );
+                ui.last_preview = None;
+                dirty = true;
+                return false;
+            }
         }
         if !matches!(observer.phase, Phase::Ended(_)) {
             dirty |= observer.pump();
@@ -177,6 +225,17 @@ pub fn pump(ui: &mut Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn herdr_reconnects_are_bounded_by_generation() {
+        let mut ui = Ui::default();
+        let now = Instant::now();
+        assert!(allow_launch(&mut ui, "a", now));
+        for n in 1..60 {
+            assert!(!allow_launch(&mut ui, "a", now + Duration::from_secs(n)));
+        }
+        assert!(allow_launch(&mut ui, "b", now));
+        assert!(allow_launch(&mut ui, "a", now + RECONNECT_DELAY));
+    }
     #[test]
     fn desk_size_client_has_no_input_or_takeover_path() {
         let mut id = TerminalId {

@@ -587,9 +587,6 @@ fn main() -> io::Result<()> {
                                 suspended = false;
                             }
                             "error" => {
-                                if ui.preview_pending {
-                                    ui.observers.clear();
-                                }
                                 ui.busy = false;
                                 ui.finish_request();
                                 ui.preview_pending = false;
@@ -894,14 +891,23 @@ fn next_preview_batch(ui: &mut Ui) -> Value {
     }
     ui.preview_from_desk = ui.view == View::Desk;
     let start = ui.preview_next;
-    let nodes = &ui.preview_targets[start..(start + PREVIEW_LIMIT).min(ui.preview_targets.len())];
+    let mut end = start;
+    let mut nodes = Vec::new();
+    for id in &ui.preview_targets[start..] {
+        end += 1;
+        if desk_observers::needs_capture(ui, id) {
+            nodes.push(id);
+            if nodes.len() == PREVIEW_LIMIT {
+                break;
+            }
+        }
+    }
     let offset = nodes
         .iter()
-        .filter_map(|id| ui.preview_offsets.get(id))
+        .filter_map(|id| ui.preview_offsets.get(*id))
         .copied()
         .max()
         .unwrap_or(0);
-    let end = start + nodes.len();
     ui.preview_next = if end < ui.preview_targets.len() {
         end
     } else {
@@ -921,7 +927,10 @@ fn previews_due(ui: &Ui) -> bool {
         && !ui.action_pending
         && !ui.busy
         && !ui.preview_pending
-        && !ui.preview_targets.is_empty()
+        && ui
+            .preview_targets
+            .iter()
+            .any(|node| desk_observers::needs_capture(ui, node))
         && since.is_none_or(|t| {
             t > Duration::from_millis(ui.settings.preview_interval_ms)
                 || (changed && t > Duration::from_millis(ui.settings.preview_settle_ms))
@@ -1559,20 +1568,7 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
     if shortcuts::key(ui, key) {
         return Step::Continue;
     }
-    if clipboard::copy_key(key)
-        && let Some(text) = select::text(ui)
-        && !text.is_empty()
-    {
-        match clipboard::write(&text, ui.settings.clipboard_write_limit_bytes as usize) {
-            Ok(()) => {
-                ui.status = clipboard::COPY_STATUS.into();
-                ui.status_error = false;
-            }
-            Err(message) => {
-                ui.status = message.into();
-                ui.status_error = true;
-            }
-        }
+    if clipboard::copy_key(key) && select::copy(ui) {
         return Step::Continue;
     }
 
@@ -2543,6 +2539,16 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
     if mouse.kind == MouseEventKind::Down(event::MouseButton::Left) {
         ui.note_navigation();
     }
+    if ui.text_drag.is_some() && ui.dialog.is_none() && ui.options.is_none() && ui.context.is_none()
+    {
+        if let Some(step) = select::desk_release(ui, mouse) {
+            return step;
+        }
+        if mouse.kind == MouseEventKind::Drag(event::MouseButton::Left) && select::mouse(ui, mouse)
+        {
+            return Step::Continue;
+        }
+    }
     if let Some(step) = hotkey_bar::mouse(ui, mouse) {
         return step;
     }
@@ -2724,7 +2730,11 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
     if terminal_scroll(ui, mouse) {
         return Step::Continue;
     }
-    if select::mouse(ui, mouse) {
+    if select::mouse(ui, mouse)
+        || (ui.view == View::Desk
+            && mouse.kind == MouseEventKind::Down(event::MouseButton::Left)
+            && ui.text_drag.is_some())
+    {
         return Step::Continue;
     }
     if ui.inline_screen.is_some()
@@ -3775,17 +3785,20 @@ mod cli_tests {
                 ..Default::default()
             };
             let mut observer = Embed::start(plan, 37, 64).unwrap();
-            observer.preview_access = Some(
-                daedalus_tui::app::pane_access::PreviewAccess::new(
-                    &daedalus_tui::core::identity::TerminalId {
-                        backend: daedalus_tui::core::identity::Backend::Herdr,
-                        endpoint: "fixture".into(),
-                        pane: id.into(),
-                        generation: "term_fixture".into(),
-                    },
-                )
-                .unwrap(),
-            );
+            let identity = daedalus_tui::core::identity::TerminalId {
+                backend: daedalus_tui::core::identity::Backend::Herdr,
+                endpoint: "fixture".into(),
+                pane: id.into(),
+                generation: "term_fixture".into(),
+            };
+            observer.preview_access =
+                Some(daedalus_tui::app::pane_access::PreviewAccess::new(&identity).unwrap());
+            ui.snapshot
+                .tree
+                .iter_mut()
+                .find(|n| n.id == id)
+                .unwrap()
+                .terminal_key = serde_json::to_string(&identity).unwrap();
             observer.phase = embed::Phase::Live;
             observer
                 .parser
@@ -3814,6 +3827,23 @@ mod cli_tests {
                 observer.parser.process(b"\x1b[4;6Hlater");
             }
         }
+        assert!(!previews_due(&ui));
+        ui.preview_offsets.insert("pane-b".into(), 5);
+        assert_eq!(next_preview_batch(&mut ui)["nodes"], json!(["pane-b"]));
+        desk_observers::sync(&mut ui, "pane-b", &json!({"error":"read timeout"}));
+        desk_observers::prune(&mut ui);
+        assert_eq!(ui.observers.len(), 2);
+        ui.preview_offsets.clear();
+        assert!(!previews_due(&ui));
+        ui.snapshot
+            .tree
+            .iter_mut()
+            .find(|n| n.id == "pane-b")
+            .unwrap()
+            .terminal_key = "replacement".into();
+        desk_observers::prune(&mut ui);
+        assert!(!ui.observers.contains_key("pane-b") && !ui.previews.contains_key("pane-b"));
+        assert!(ui.observers.contains_key("pane-a"));
         ui.set_view(View::Tree);
         desk_observers::prune(&mut ui);
         assert!(ui.observers.is_empty());
@@ -3845,6 +3875,63 @@ mod cli_tests {
         };
         assert_eq!(req["action"], "project.home-shell");
         assert!(req.get("node").is_none());
+    }
+    #[test]
+    fn desk_drag_copies_an_unselected_pane_without_attaching_and_click_still_attaches() {
+        let mut ui = scope_tree();
+        ui.snapshot.tree[5].parent = "tab-a".into();
+        ui.set_view(View::Desk);
+        ui.reveal("pane-a");
+        ui.previews
+            .insert("pane-b".into(), Preview::new("other pane", ""));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        let rect = ui
+            .screens
+            .iter()
+            .find(|(_, id, _)| id == "pane-b")
+            .unwrap()
+            .0;
+        let left = event::MouseButton::Left;
+        let mouse = |kind, dx| MouseEvent {
+            kind,
+            column: rect.x + dx,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(matches!(
+            mouse_event(&mut ui, mouse(MouseEventKind::Down(left), 4)),
+            Step::Continue
+        ));
+        assert!(matches!(
+            mouse_event(&mut ui, mouse(MouseEventKind::Drag(left), 0)),
+            Step::Continue
+        ));
+        assert_eq!(select::text(&ui).as_deref(), Some("other"));
+        assert!(matches!(
+            mouse_event(&mut ui, mouse(MouseEventKind::Up(left), 0)),
+            Step::Continue
+        ));
+        assert_eq!(ui.status, clipboard::COPY_STATUS);
+        assert!(ui.selection.is_none());
+        assert_eq!(ui.selected_terminal().as_deref(), Some("pane-a"));
+        assert!(matches!(
+            mouse_event(&mut ui, mouse(MouseEventKind::Down(left), 1)),
+            Step::Continue
+        ));
+        let Step::Send(req) = mouse_event(&mut ui, mouse(MouseEventKind::Up(left), 1)) else {
+            panic!("expected attach on release")
+        };
+        assert_eq!(req["action"], "terminal.attach");
+        assert_eq!(ui.selected_terminal().as_deref(), Some("pane-b"));
+        ui.text_click = Some(("pane-b".into(), (0, 1), Instant::now()));
+        mouse_event(&mut ui, mouse(MouseEventKind::Down(left), 1));
+        assert!(matches!(
+            mouse_event(&mut ui, mouse(MouseEventKind::Up(left), 1)),
+            Step::Continue
+        ));
+        assert_eq!(select::text(&ui).as_deref(), Some("other"));
     }
     #[test]
     fn desk_plus_buttons_target_the_displayed_workspace_and_pane() {

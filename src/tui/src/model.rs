@@ -1463,6 +1463,8 @@ pub struct Ui {
     pub wall_roster: bool,
     pub previews: HashMap<String, Preview>,
     pub observers: HashMap<String, Embed>,
+    /// Repeated failures of a single generation must not flood Herdr's attach log.
+    pub desk_attempts: HashMap<String, Instant>,
     /// Actual terminal interior after tab, border, divider and sidebar layout.
     pub desk_sizes: HashMap<String, (u16, u16)>,
     pub preview_pending: bool,
@@ -1484,6 +1486,7 @@ pub struct Ui {
     pub selection: Option<TerminalSelection>,
     /// Left-button drag that can become `selection`.
     pub text_drag: Option<(String, (u16, u16))>,
+    pub text_click: Option<(String, (u16, u16), Instant)>,
     pub tile_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub quick_hits: Vec<(ratatui::layout::Rect, String)>,
     pub quick_items: Vec<(String, String, String)>,
@@ -2215,6 +2218,19 @@ impl Ui {
         let tiles = self.tiles();
         let next = index.min(tiles.len().saturating_sub(1));
         if next != self.tile {
+            if self.view == View::Desk {
+                let tab = |i| {
+                    tiles
+                        .get(i)
+                        .and_then(|row: &TileRow| row.source)
+                        .and_then(|index| self.snapshot.tree.get(index))
+                        .map(|n| &n.parent)
+                };
+                if tab(next) != tab(self.tile) {
+                    // An explicit switch back to a tab should fit it immediately.
+                    self.desk_attempts.clear();
+                }
+            }
             self.desk_scope = None;
             if self
                 .embed
