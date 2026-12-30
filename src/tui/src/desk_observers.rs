@@ -107,10 +107,11 @@ fn enabled(ui: &Ui) -> bool {
 pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
     // A scrollback read or late reply must never replace a healthy stream.
     // The local guard checks revocation on every pump independently.
-    if ui
-        .observers
-        .get(node)
-        .is_some_and(|e| !matches!(e.phase, Phase::Ended(_)))
+    if ui.embed.as_ref().is_some_and(|e| e.plan.node == node)
+        || ui
+            .observers
+            .get(node)
+            .is_some_and(|e| !matches!(e.phase, Phase::Ended(_)))
     {
         return;
     }

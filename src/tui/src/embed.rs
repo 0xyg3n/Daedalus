@@ -403,6 +403,8 @@ pub struct Embed {
     pub notice: String,
     pub scrollback_rows: usize,
     pub scroll_notice: Option<&'static str>,
+    /// Only reset a viewport scrolled by this foreground client.
+    wheel_history: bool,
     /// Display area of the last frame (rows, cols).
     pub viewport: (u16, u16),
     /// Where the terminal's top-left cell was drawn, for mouse mapping.
@@ -490,6 +492,7 @@ impl Embed {
             held,
             scrollback_rows: 0,
             scroll_notice: None,
+            wheel_history: false,
             plan,
             mode,
             phase: Phase::Connecting,
@@ -549,6 +552,7 @@ impl Embed {
                 self.notice.clear();
                 self.scrollback_rows = 0;
                 self.scroll_notice = None;
+                self.wheel_history = false;
                 self.requested = (rows, cols);
                 self.respawn = false;
                 self.fit = false;
@@ -566,6 +570,15 @@ impl Embed {
         }
     }
 
+    /// A Desk watch can reuse a sizing connection. Never forward a wheel
+    /// gesture through that connection: Herdr may translate it into keys.
+    pub fn desk_watch(&self) -> bool {
+        self.mode == Mode::Observe
+            && self.desk_return.is_some()
+            && self.plan.adapter == "herdr-session"
+            && self.argv == self.plan.control_argv
+    }
+
     pub fn preview_fits(&self) -> bool {
         self.preview_access.is_some()
             && (self.plan.adapter == "native-session" || self.argv != self.plan.observe_argv)
@@ -580,7 +593,11 @@ impl Embed {
             || self.plan.adapter != plan.adapter
             || plan.remote.is_some()
             || matches!(self.phase, Phase::Ended(_))
-            || self.argv != plan.argv
+            || !(self.argv == plan.argv
+                || (self.plan.adapter == "herdr-session"
+                    && plan.mode == "observe"
+                    && plan.argv == self.plan.observe_argv
+                    && self.argv == plan.control_argv))
             || !plan.holders.is_empty()
         {
             return false;
@@ -596,11 +613,31 @@ impl Embed {
         true
     }
 
+    /// Herdr keeps wheel scrollback on the terminal, across client changes.
+    /// Its foreground input handler resets the viewport before writing bytes.
+    /// An empty payload resets it without typing or synthesizing a wheel event
+    /// that an interactive application could interpret as a command.
+    pub fn return_to_live(&mut self) {
+        if !std::mem::take(&mut self.wheel_history)
+            || self.preview_access.is_some()
+            || !self.live()
+            || self.plan.remote.is_some()
+        {
+            return;
+        }
+        if self.plan.adapter == "herdr-session" && self.mode == Mode::Control {
+            self.herdr_line(r#"{"type":"terminal.input","bytes":""}"#);
+        }
+    }
+
     pub fn resume_preview(&mut self) -> bool {
         let Some((preview, mut guard)) = self.desk_return.take() else {
             return false;
         };
-        if self.argv != preview.argv || !self.live() || !guard.allowed() {
+        if self.argv != preview.argv
+            || !self.live()
+            || guard.check() == daedalus_tui::app::pane_access::PreviewDecision::Deny
+        {
             return false;
         }
         self.mode = Mode::Observe;
@@ -987,6 +1024,7 @@ impl Embed {
                 self.command(Purpose::Input, &hex_keys(&pane, chunk));
             }
         } else {
+            self.wheel_history = false;
             let line = format!(
                 r#"{{"type":"terminal.input","bytes":"{}"}}"#,
                 b64_encode(bytes)
@@ -1021,7 +1059,7 @@ impl Embed {
     /// Forward a mouse event if the application asked for mouse reporting.
     /// Returns false when the event is outside the terminal or unused by it.
     pub fn mouse(&mut self, event: MouseEvent, scroll_rows: u64) -> bool {
-        if self.preview_access.is_some() {
+        if self.preview_access.is_some() || self.desk_watch() {
             return false;
         }
         let Some((x, y, w, h)) = self.origin else {
@@ -1044,6 +1082,9 @@ impl Embed {
                 _ => return false,
             };
             if self.live() {
+                if self.mode == Mode::Control && event.kind == MouseEventKind::ScrollUp {
+                    self.wheel_history = true;
+                }
                 self.herdr_line(&format!(
                     r#"{{"type":"terminal.scroll","direction":"{direction}","lines":{},"source":"wheel","column":{},"row":{},"modifiers":{}}}"#,scroll_rows.clamp(1,1000),col,row,event.modifiers.bits()
                 ));
@@ -1100,6 +1141,11 @@ impl Embed {
             return;
         }
         self.held = None;
+        if self.desk_return.is_some() && self.argv == argv {
+            self.mode = Mode::Control;
+            self.notice.clear();
+            return;
+        }
         self.restart(&argv, Mode::Control);
     }
 
@@ -1107,6 +1153,12 @@ impl Embed {
         if self.mode == Mode::Control && self.live() {
             if self.is_tmux() {
                 self.command(Purpose::Flags, "refresh-client -f read-only");
+            } else if self.desk_return.is_some()
+                && self.plan.adapter == "herdr-session"
+                && self.argv == self.plan.control_argv
+            {
+                // Desk still owns the sizing slot while this pane is visible.
+                self.return_to_live();
             } else {
                 // Release Herdr's attach slot by switching to an observer.
                 let argv = self.plan.observe_argv.clone();
@@ -2082,6 +2134,41 @@ fn main() {
         assert!(
             reason.contains("unknown terminal session control option: --bogus"),
             "{reason}"
+        );
+    }
+
+    #[test]
+    fn leaving_a_scrolled_herdr_client_resets_the_view_without_typing() {
+        let dir = scratch("herdr-live-return");
+        let fake = fake_herdr(&dir);
+        let mut embed = Embed::start(herdr_plan(&fake, "control", &[]), 5, 40).unwrap();
+        assert!(pump_until(&mut embed, |e| e.live()));
+        embed.origin = Some((0, 0, 40, 5));
+        embed.return_to_live();
+        assert!(embed.mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 5,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            },
+            3
+        ));
+        embed.return_to_live();
+        embed.return_to_live();
+        embed.resize(6, 40);
+        let log = dir.join("log");
+        assert!(pump_until(&mut embed, |_| std::fs::read_to_string(&log)
+            .is_ok_and(|v| v.contains("terminal.resize"))));
+        let input: Vec<_> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(|v| v["type"] == "terminal.input")
+            .collect();
+        assert_eq!(
+            input,
+            [serde_json::json!({"type":"terminal.input","bytes":""})]
         );
     }
 

@@ -36,6 +36,11 @@ panes you have never clicked. Moving a divider, resizing the window or expanding
 the sidebar updates the terminal sizes. Applications can redraw to fit the new
 dimensions. Other windows showing the same terminal may see that change too.
 
+Scrolling a preview shows its history. Click into that pane to follow live output
+again. When you switch away from a local Herdr pane you scrolled while typing,
+Desk returns it to the live bottom. Other panes keep their own positions.
+Switching to watch mode keeps the pane fitted and disables typing.
+
 Herdr requires a direct attachment slot to set the size. Desk reserves free slots
 while the panes are visible and releases them when you leave the tab or switch to
 Tree. Click a pane to type. Background panes receive no keystrokes or mouse input.

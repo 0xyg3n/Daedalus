@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-beta.70
+
+- Keep the entire live screen visible when leaving a scrolled pane in Desk. Entering a pane clears its old preview position. Switching away from a local Herdr terminal returns its viewport to the live bottom.
+- Reuse the fitted Herdr connection when switching between typing, watching and previewing. Other panes keep their own scroll positions.
+
 ## 0.2.0-beta.69
 
 - Open Desk with a workspace list, tabs, pane previews and separate add buttons. Press F10 to return or use `tui --restore-view` for the saved layout.

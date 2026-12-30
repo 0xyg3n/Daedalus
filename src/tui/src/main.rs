@@ -1110,6 +1110,11 @@ fn open_embed(ui: &mut Ui, plan: &Value) {
     };
     match stream {
         Ok(embed) => {
+            // The foreground stream replaces the history capture. Never put
+            // the old offset back when input moves to a neighboring pane.
+            if ui.view == View::Desk && ui.preview_offsets.remove(&node).is_some() {
+                ui.previews.remove(&node);
+            }
             ui.page = WORKSPACES;
             if ui.view != View::Focus {
                 if !ui.view.grid() {
@@ -3841,7 +3846,31 @@ mod cli_tests {
         desk_observers::sync(&mut ui, "pane-b", &json!({"error":"read timeout"}));
         desk_observers::prune(&mut ui);
         assert_eq!(ui.observers.len(), 2);
-        ui.preview_offsets.clear();
+        // A scrolled background pane enters typing at the live bottom.
+        // Clicking away must return the same parser, not the history capture.
+        let control = idle_stream_argv();
+        open_embed(
+            &mut ui,
+            &json!({
+                "adapter":"herdr-session","mode":"control","node":"pane-b",
+                "argv":control, "control_argv":control, "observe_argv":["observe"]
+            }),
+        );
+        assert!(!ui.preview_offsets.contains_key("pane-b"));
+        assert!(!ui.previews.contains_key("pane-b"));
+        let stream = ui.embed.as_mut().unwrap();
+        assert!(stream.live());
+        stream.observe();
+        assert!(stream.live() && stream.desk_watch());
+        stream.request_control();
+        assert!(stream.live() && stream.mode == Mode::Control);
+        ui.reveal("pane-a");
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        desk_observers::prune(&mut ui);
+        assert!(ui.embed.is_none());
+        let background = &ui.observers["pane-b"];
+        assert!(background.live() && background.mode == Mode::Observe);
+        assert!(background.parser.screen().contents().contains("later"));
         assert!(!previews_due(&ui));
         ui.snapshot
             .tree
