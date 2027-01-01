@@ -83,6 +83,35 @@ fn token(screen: &vt100::Screen, (row, col): (u16, u16)) -> Option<(u16, u16)> {
     Some((left, right))
 }
 
+/// A single click can focus and operate an already visible Herdr control.
+/// It is valid only for the same live surface after attach authorization.
+pub struct AttachClick {
+    node: String,
+    cell: (u16, u16),
+    point: (u16, u16),
+    size: (u16, u16),
+    at: std::time::Instant,
+}
+impl AttachClick {
+    pub fn deliver(self, ui: &Ui, stream: &mut crate::embed::Embed) {
+        if ui.view == View::Desk
+            && ui.page == crate::model::WORKSPACES
+            && self.node == stream.plan.node
+            && self.at.elapsed() < std::time::Duration::from_millis(500)
+            && self.size == stream.parser.screen().size()
+            && ui
+                .preview_offsets
+                .get(&self.node)
+                .copied()
+                .unwrap_or_default()
+                == 0
+            && cell_at(ui, self.point.0, self.point.1) == Some((self.node, self.cell))
+        {
+            stream.herdr_click(self.cell, KeyModifiers::NONE);
+        }
+    }
+}
+
 /// A Desk click enters the pane on release. A drag must never attach the
 /// background terminal, send it input, or change the pane being typed into.
 pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
@@ -106,7 +135,14 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
         ui.selection_copied = copy(ui) && !ui.status_error;
         return Some(crate::Step::Continue);
     }
-    if !same || !event.modifiers.is_empty() {
+    if !same || event.modifiers.contains(KeyModifiers::SHIFT) {
+        return Some(crate::Step::Continue);
+    }
+    let sent = ui
+        .embed
+        .as_mut()
+        .is_some_and(|e| e.plan.node == id && e.herdr_click(anchor, event.modifiers));
+    if !event.modifiers.is_empty() {
         return Some(crate::Step::Continue);
     }
     let double = ui.text_click.take().is_some_and(|(node, cell, at)| {
@@ -122,7 +158,7 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
         return Some(crate::Step::Continue);
     }
     ui.text_click = Some((id.clone(), anchor, std::time::Instant::now()));
-    if ui.view == View::Focus {
+    if sent || ui.view == View::Focus {
         return Some(crate::Step::Continue);
     }
     ui.desk_scope = None;
@@ -130,7 +166,24 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     if ui.selected_terminal().as_deref() != Some(&id) {
         return Some(crate::Step::Continue);
     }
-    Some(crate::quick_action(ui, "terminal.attach"))
+    let step = crate::quick_action(ui, "terminal.attach");
+    if matches!(step, crate::Step::Send(_))
+        && !ui.action_pending
+        && ui.preview_offsets.get(&id).copied().unwrap_or_default() == 0
+        && let Some(stream) = ui.observers.get(&id)
+        && stream.live()
+        && stream.preview_fits()
+        && stream.plan.adapter == "herdr-session"
+    {
+        ui.attach_click = Some(AttachClick {
+            node: id,
+            cell: anchor,
+            point: (event.column, event.row),
+            size: stream.parser.screen().size(),
+            at: std::time::Instant::now(),
+        });
+    }
+    Some(step)
 }
 
 /// Own a drag that is selecting text. A plain click still reaches the view.
@@ -247,16 +300,13 @@ fn app_wants_mouse(ui: &Ui, column: u16, row: u16) -> bool {
     let Some(embed) = ui.embed.as_ref() else {
         return false;
     };
-    if !embed.is_tmux() || embed.mode != crate::embed::Mode::Control || !embed.live() {
+    if !embed.reports_mouse() {
         return false;
     }
     let Some((x, y, w, h)) = embed.origin else {
         return false;
     };
-    if column < x || row < y || column >= x + w || row >= y + h {
-        return false;
-    }
-    embed.parser.screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+    column >= x && row >= y && column < x + w && row < y + h
 }
 
 fn ordered(a: (u16, u16), b: (u16, u16)) -> ((u16, u16), (u16, u16)) {
