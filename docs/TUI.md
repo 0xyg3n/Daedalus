@@ -26,7 +26,7 @@ red and the expanded label reads **blocked**.
 - Click **»** or press `\` while browsing to expand or collapse the sidebar. Click **Agents / panes** to switch the lower list to the current tab's panes.
 - Click **⇄** or press **Alt+Left/Right** to dock the sidebar on either side. Drag its vertical edge to resize it. Drag the diamond between the lists to change their heights. These changes last for this run.
 - Click a number or use **Alt+1–9** to select a workspace. Click inside a terminal or press **Enter** to attach. Use **w** to watch. **Ctrl+]** then **D** detaches and leaves the process running.
-- Click **+** immediately below the last workspace number to open a shell in the server user’s home directory. Press **n** for folder, backend and tool choices.
+- Click **+** immediately below the last workspace number to open a shell in the server user’s home directory. Herdr starts the shell directly and Desk keeps that shell. Press **n** for folder, backend and tool choices.
 - The **+** after the tabs adds a Herdr tab or tmux window to the selected workspace. Enter a name, choose a shell or tool, then confirm. Native terminals use their existing split and workspace actions.
 - **Up/Down** switches workspaces and **Left/Right** switches tabs while browsing. Right-click a workspace, tab or pane for its actions.
 - **F10** returns to Desk. Click **Tree** for the full inventory. **[** and **]** switch between Desk and Tree. **F4** opens Tetris, **W** opens Wall and **Alt+C** opens Cube. Launch with `daedalus tui --restore-view` to open the saved layout directly.

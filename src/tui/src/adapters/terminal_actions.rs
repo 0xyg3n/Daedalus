@@ -535,24 +535,29 @@ impl Terminals {
                     terminal: Some(pane),
                 });
             }
-            if is_interactive_shell(launch) {
-                // Herdr already started the login shell in the new pane.
-                return Ok(Receipt {
-                    state: ReceiptState::Accepted,
-                    message: "New terminal opened".into(),
-                    terminal: Some(pane),
-                });
-            }
             self.launch_created_herdr(&pane, launch)
         }
     }
-    /// Starts an explicitly returned new Herdr terminal only while its foreground
-    /// process is still its own shell. Never use this to inject into an old agent.
+    /// Herdr creates a shell in the requested directory for splits, tabs and
+    /// workspaces. Only a separate command needs a foreground check and run.
     pub fn launch_created_herdr(&self, pane: &Value, launch: &LaunchPlan) -> Result<Receipt> {
         validate_launch(launch)?;
         let created = identity(pane)?;
         if created.backend != Backend::Herdr {
             return Err("Expected a new Herdr shell".into());
+        }
+        if is_interactive_shell(launch)
+            && (launch.args.is_empty()
+                || launch.args == ["-i"]
+                || launch.args == ["-NoLogo", "-NoProfile"])
+        {
+            // Startup scripts can briefly own the foreground. Replacing the
+            // shell here would race those scripts and discard its environment.
+            return Ok(Receipt {
+                state: ReceiptState::Accepted,
+                message: "New terminal opened".into(),
+                terminal: Some(pane.clone()),
+            });
         }
         let run = (|| -> Result<()> {
             self.verify(pane)?;

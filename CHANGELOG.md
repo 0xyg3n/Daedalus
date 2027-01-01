@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-beta.71
+
+- Fix a false launch warning when opening a shell from Desk’s **+** button. Herdr workspaces and tabs keep the shell Herdr started, even while its startup scripts are running.
+- Start new Herdr tabs in the selected pane’s directory.
+
 ## 0.2.0-beta.70
 
 - Keep the entire live screen visible when leaving a scrolled pane in Desk. Entering a pane clears its old preview position. Switching away from a local Herdr terminal returns its viewport to the live bottom.
