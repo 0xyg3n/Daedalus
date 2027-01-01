@@ -21,6 +21,7 @@ mod ui_text;
 mod update_ui;
 mod view;
 use crossterm::{
+    SynchronizedUpdate,
     event::{
         self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
         EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -571,7 +572,19 @@ fn main() -> io::Result<()> {
                                 }
                                 for item in value["items"].as_array().into_iter().flatten() {
                                     let field = |k: &str| item[k].as_str().unwrap_or("");
-                                    desk_observers::sync(&mut ui, field("id"), item);
+                                    let id = field("id");
+                                    if ui.preview_from_desk {
+                                        if !ui.preview_targets.iter().any(|node| node == id) {
+                                            continue;
+                                        }
+                                        if item["error"].is_string() {
+                                            ui.desk_frames.remove(id);
+                                        }
+                                    }
+                                    desk_observers::sync(&mut ui, id, item);
+                                    if !ui.observers.contains_key(id) {
+                                        ui.desk_frames.remove(id);
+                                    }
                                     ui.previews.insert(
                                         field("id").to_owned(),
                                         Preview::new(field("text"), field("error")),
@@ -610,6 +623,7 @@ fn main() -> io::Result<()> {
             }
             if suspended {
                 ui.observers.clear();
+                ui.desk_frames.clear();
                 thread::sleep(Duration::from_millis(ui.settings.suspended_poll_ms));
                 continue;
             }
@@ -671,17 +685,27 @@ fn main() -> io::Result<()> {
             // Input polling and stream draining are independent of painting.
             // Idle clocks need one update per second, even in a live pane.
             if dirty || updater.visible() || needs_frame(&ui, focused, last_draw.elapsed()) {
-                terminal.draw(|f| {
-                    view::draw(f, &mut ui);
-                    let area = f.area();
-                    updater.draw(f, area, &ui.theme);
-                    if updater.visible() {
-                        ui.harness_logo_targets.get_mut().clear();
-                    }
-                })?;
+                // Commit the grid and its graphics together on supporting terminals.
+                let sync = cfg!(unix) && ui.page == WORKSPACES && ui.view == View::Desk;
+                let mut draw = || -> io::Result<()> {
+                    terminal.draw(|f| {
+                        view::draw(f, &mut ui);
+                        let area = f.area();
+                        updater.draw(f, area, &ui.theme);
+                        if updater.visible() {
+                            ui.harness_logo_targets.get_mut().clear();
+                        }
+                    })?;
+                    show_picture(&mut ui, &mut io::stdout())?;
+                    harness_icons::show(&mut ui, &mut io::stdout())?;
+                    Ok(())
+                };
+                if sync {
+                    io::stdout().sync_update(|_| draw())??;
+                } else {
+                    draw()?;
+                }
                 desk_observers::prune(&mut ui);
-                show_picture(&mut ui, &mut io::stdout())?;
-                harness_icons::show(&mut ui, &mut io::stdout())?;
                 last_draw = Instant::now();
                 dirty = false;
             }
@@ -939,6 +963,7 @@ fn previews_due(ui: &Ui) -> bool {
         && !ui.action_pending
         && !ui.busy
         && !ui.preview_pending
+        && !desk_observers::settling(ui)
         && ui
             .preview_targets
             .iter()
@@ -1113,6 +1138,7 @@ fn open_embed(ui: &mut Ui, plan: &Value) {
     } else {
         (rows, cols)
     };
+    ui.desk_frames.remove(&node);
     let stream = match ui.observers.remove(&node) {
         Some(mut observer) if observer.plan.node == node => {
             if observer.activate_preview(&plan) {
@@ -3906,9 +3932,43 @@ mod cli_tests {
         desk_observers::prune(&mut ui);
         assert!(!ui.observers.contains_key("pane-b") && !ui.previews.contains_key("pane-b"));
         assert!(ui.observers.contains_key("pane-a"));
-        ui.set_view(View::Tree);
+        // Simulate the fixture answering the resize request with a fitted frame.
+        let size = ui.observers["pane-a"].viewport;
+        ui.observers
+            .get_mut("pane-a")
+            .unwrap()
+            .parser
+            .screen_mut()
+            .set_size(size.0, size.1);
+        ui.preview_targets.clear();
         desk_observers::prune(&mut ui);
         assert!(ui.observers.is_empty());
+        assert!(!ui.desk_frames.contains_key("pane-b"));
+        assert!(
+            ui.desk_frames["pane-a"]
+                .screen
+                .screen()
+                .contents()
+                .contains("later")
+        );
+        ui.preview_targets.push("pane-a".into());
+        ui.desk_switched = Some(Instant::now());
+        assert!(desk_observers::settling(&ui));
+        assert!(desk_observers::saved(&mut ui, "pane-a", size));
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+                .contains("later")
+        );
+        ui.set_view(View::Tree);
+        desk_observers::prune(&mut ui);
+        assert!(ui.desk_frames.is_empty());
     }
     #[test]
     fn empty_desk_requests_a_home_shell_without_a_nonexistent_pane() {

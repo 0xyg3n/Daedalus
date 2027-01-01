@@ -71,6 +71,11 @@ impl PreviewAccess {
             connection: None,
         })
     }
+    /// Release the database handle while a Desk frame is off screen.
+    /// The next check reopens the database and verifies the current policy.
+    pub fn disconnect(&mut self) {
+        self.connection = None;
+    }
     pub fn matches(&self, key: &str) -> bool {
         self.identity == key
     }

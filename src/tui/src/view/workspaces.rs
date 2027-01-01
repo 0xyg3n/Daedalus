@@ -1398,7 +1398,32 @@ pub(crate) fn preview_screen(f: &mut Frame, screen: Rect, ui: &mut Ui, id: &str)
     let offset = ui.preview_offsets.get(id).copied().unwrap_or(0);
     if ui.view == View::Desk
         && offset == 0
-        && let Some(observer) = ui.observers.get_mut(id).filter(|e| e.live())
+        && crate::desk_observers::saved(ui, id, (screen.height, screen.width))
+        && let Some(frame) = ui.desk_frames.get(id)
+    {
+        let vt = frame.screen.screen();
+        embed::draw_screen(vt, screen, f.buffer_mut(), &theme, (0, 0));
+        ui.screens.push((
+            screen,
+            id.into(),
+            (0..screen.height).map(|row| (row, 0)).collect(),
+        ));
+        return;
+    }
+    if ui.view == View::Desk
+        && offset == 0
+        && let Some(observer) = ui.observers.get_mut(id)
+        && observer.fitting_preview()
+    {
+        f.render_widget(
+            Paragraph::new(Span::styled("Reading screen…", theme.fg(Tone::Faint))),
+            screen,
+        );
+        return;
+    }
+    if ui.view == View::Desk
+        && offset == 0
+        && let Some(observer) = ui.observers.get_mut(id).filter(|e| e.preview_ready())
     {
         if observer.preview_fits() && screen.width >= 2 && screen.height >= 2 {
             observer.resize(screen.height, screen.width);

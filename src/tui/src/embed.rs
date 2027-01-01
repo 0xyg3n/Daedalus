@@ -389,6 +389,7 @@ pub struct Embed {
     /// Background streams can size their own surface, never send input.
     pub preview_access: Option<daedalus_tui::app::pane_access::PreviewAccess>,
     pub preview_source: Option<(u16, u16)>,
+    preview_repaint: Option<Instant>,
     // Retain the audited preview while this same stream is used for typing.
     desk_return: Option<(Plan, daedalus_tui::app::pane_access::PreviewAccess)>,
     pub plan: Plan,
@@ -480,6 +481,7 @@ impl Embed {
         let mut embed = Self {
             preview_access: None,
             preview_source: None,
+            preview_repaint: None,
             desk_return: None,
             argv: base_argv,
             retries: 0,
@@ -579,6 +581,18 @@ impl Embed {
             && self.argv == self.plan.control_argv
     }
 
+    pub fn preview_ready(&self) -> bool {
+        self.live() && self.preview_repaint.is_none()
+    }
+
+    pub fn fitting_preview(&self) -> bool {
+        (self.live() && self.preview_repaint.is_some())
+            || (self.phase == Phase::Connecting
+                && self.plan.adapter == "herdr-session"
+                && self.preview_fits()
+                && self.since.elapsed() < Duration::from_millis(500))
+    }
+
     pub fn preview_fits(&self) -> bool {
         self.preview_access.is_some()
             && (self.plan.adapter == "native-session" || self.argv != self.plan.observe_argv)
@@ -608,6 +622,7 @@ impl Embed {
             Mode::Observe
         };
         let preview = std::mem::replace(&mut self.plan, plan.clone());
+        self.preview_repaint = None;
         self.desk_return = self.preview_access.take().map(|guard| (preview, guard));
         self.notice.clear();
         true
@@ -728,6 +743,14 @@ impl Embed {
     /// Consume stream output. Returns true when the screen may have changed.
     pub fn pump(&mut self) -> bool {
         let mut changed = false;
+        // An idle shell may never send another frame.
+        if self
+            .preview_repaint
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(300))
+        {
+            self.preview_repaint = None;
+            changed = true;
+        }
         let mut used = 0;
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
             let (argv, mode) = (self.argv.clone(), self.mode);
@@ -960,6 +983,12 @@ impl Embed {
                         line.starts_with("╭─") && line.contains("Model Picker")
                     });
                 }
+                // Herdr can crop the old contents into the new dimensions
+                // before the application repaints in response to SIGWINCH.
+                self.preview_repaint = (self.phase == Phase::Connecting
+                    && self.plan.adapter == "herdr-session"
+                    && self.preview_fits())
+                .then(Instant::now);
                 if self.phase == Phase::Connecting {
                     self.phase = Phase::Live;
                     self.retries = 0;
@@ -2185,6 +2214,33 @@ fn main() {
             takeover: true,
             ..Plan::default()
         }
+    }
+
+    #[test]
+    fn desk_waits_for_the_resize_repaint_but_an_idle_herdr_shell_still_appears() {
+        let dir = scratch("desk-repaint");
+        let fake = fake_herdr(&dir);
+        let mut stream = Embed::start(herdr_plan(&fake, "control", &[]), 5, 40).unwrap();
+        let id = daedalus_tui::core::identity::TerminalId {
+            backend: daedalus_tui::core::identity::Backend::Herdr,
+            endpoint: "fixture".into(),
+            pane: "w1:p1".into(),
+            generation: "term_1".into(),
+        };
+        stream.preview_access =
+            Some(daedalus_tui::app::pane_access::PreviewAccess::new(&id).unwrap());
+        assert!(pump_until(&mut stream, |e| e.live()));
+        assert!(stream.fitting_preview() && !stream.preview_ready());
+        let frame = serde_json::json!({"type":"terminal.frame","width":40,"height":5,
+            "full":false,"bytes":b64_encode(b"updated")});
+        stream.on_frame(frame.to_string().as_bytes());
+        assert!(stream.preview_ready());
+        stream.phase = Phase::Connecting;
+        stream.on_frame(frame.to_string().as_bytes());
+        assert!(!stream.preview_ready());
+        stream.preview_repaint = Some(Instant::now() - Duration::from_secs(1));
+        assert!(stream.pump());
+        assert!(stream.preview_ready());
     }
 
     #[test]

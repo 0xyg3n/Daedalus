@@ -12,6 +12,59 @@ use daedalus_tui::{
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
+// Bound retained screen memory across *all* hidden tabs. No stream client,
+// PTY slot or scrollback is kept for a hidden terminal.
+const MAX_CELLS: usize = 128_000;
+const FRAME_TTL: Duration = Duration::from_secs(60);
+pub struct LastFrame {
+    pub screen: vt100::Parser,
+    access: daedalus_tui::app::pane_access::PreviewAccess,
+    at: Instant,
+}
+impl LastFrame {
+    fn cells(&self) -> usize {
+        let (rows, cols) = self.screen.screen().size();
+        usize::from(rows) * usize::from(cols)
+    }
+}
+
+/// Check the current inventory and access policy before displaying even one
+/// cached cell. The normal audited capture is still required to go live.
+pub fn saved(ui: &mut Ui, node: &str, size: (u16, u16)) -> bool {
+    if !ui.desk_frames.contains_key(node) {
+        return false;
+    }
+    let valid = enabled(ui)
+        && ui.snapshot.tree.iter().any(|n| {
+            n.id == node
+                && !n.conflicted
+                && ui.desk_frames.get_mut(node).is_some_and(|frame| {
+                    frame.at.elapsed() < FRAME_TTL
+                        && frame.screen.screen().size() == size
+                        && frame.access.matches(&n.terminal_key)
+                        && frame.access.allowed()
+                })
+        });
+    if !valid {
+        ui.desk_frames.remove(node);
+        ui.previews.remove(node);
+    }
+    valid
+}
+
+/// When all panes are already on screen there is no need to start a new
+/// controller for every workspace crossed while cycling through the list.
+pub fn settling(ui: &Ui) -> bool {
+    ui.view == View::Desk
+        && ui.desk_switched.is_some_and(|at| {
+            at.elapsed() < Duration::from_millis(ui.settings.preview_settle_ms.min(250))
+        })
+        && ui.preview_targets.iter().all(|node| {
+            ui.desk_frames.contains_key(node)
+                && ui.preview_offsets.get(node).copied().unwrap_or_default() == 0
+        })
+}
+
 const RECONNECT_DELAY: Duration = Duration::from_secs(60);
 
 /// A verified live connection already supplies the current screen. Asking the
@@ -178,24 +231,80 @@ pub fn sync(ui: &mut Ui, node: &str, item: &Value) {
 pub fn prune(ui: &mut Ui) {
     if ui.page != WORKSPACES || ui.view != View::Desk {
         ui.desk_attempts.clear();
+        ui.desk_switched = None;
     }
     let active = enabled(ui);
-    ui.observers.retain(|node, stream| {
-        let keep = active
-            && ui.preview_targets.contains(node)
-            && ui.snapshot.tree.iter().any(|n| {
-                n.id == *node
-                    && !n.conflicted
-                    && stream
-                        .preview_access
-                        .as_ref()
-                        .is_some_and(|guard| guard.matches(&n.terminal_key))
-            });
-        if !keep {
-            ui.previews.remove(node);
+    let valid = |node: &str, access: &daedalus_tui::app::pane_access::PreviewAccess| {
+        active
+            && ui
+                .snapshot
+                .tree
+                .iter()
+                .any(|n| n.id == node && !n.conflicted && access.matches(&n.terminal_key))
+    };
+    ui.desk_frames
+        .retain(|node, frame| frame.at.elapsed() < FRAME_TTL && valid(node, &frame.access));
+    let mut hidden = Vec::new();
+    for (node, stream) in &ui.observers {
+        let current = stream
+            .preview_access
+            .as_ref()
+            .is_some_and(|g| valid(node, g));
+        if !current || !ui.preview_targets.contains(node) {
+            hidden.push((node.clone(), current));
+        } else if matches!(stream.phase, Phase::Ended(_)) {
+            ui.desk_frames.remove(node);
         }
-        keep
-    });
+    }
+    if hidden.is_empty() {
+        return;
+    }
+    for (node, current) in hidden {
+        let Some(mut stream) = ui.observers.remove(&node) else {
+            continue;
+        };
+        ui.previews.remove(&node);
+        // Intentional release is not a failed connection. Keep the retry limit
+        // for failed clients even when switching to another workspace.
+        if !matches!(stream.phase, Phase::Ended(_)) {
+            ui.desk_attempts.remove(&node);
+        }
+        if current
+            && !ui.desk_frames.contains_key(&node)
+            && stream.preview_ready()
+            && stream.preview_fits()
+            && stream.parser.screen().size() == stream.viewport
+            && stream.scrollback_rows == 0
+            && let Some(mut access) = stream.preview_access.take()
+        {
+            stream.detach();
+            access.disconnect();
+            stream.parser.screen_mut().clear_scrollback();
+            let screen = std::mem::replace(&mut stream.parser, vt100::Parser::new(1, 1, 0));
+            ui.desk_frames.insert(
+                node,
+                LastFrame {
+                    screen,
+                    access,
+                    at: Instant::now(),
+                },
+            );
+        }
+    }
+    let mut cells = ui.desk_frames.values().map(LastFrame::cells).sum::<usize>();
+    while cells > MAX_CELLS || ui.desk_frames.len() > PREVIEW_LIMIT {
+        let Some(oldest) = ui
+            .desk_frames
+            .iter()
+            .min_by_key(|(_, f)| f.at)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        if let Some(frame) = ui.desk_frames.remove(&oldest) {
+            cells -= frame.cells();
+        }
+    }
 }
 
 pub fn pump(ui: &mut Ui) -> bool {
@@ -206,6 +315,7 @@ pub fn pump(ui: &mut Ui) -> bool {
             Some(PreviewDecision::Allow) => {}
             Some(PreviewDecision::Pause) => return true,
             Some(PreviewDecision::Deny) | None => {
+                ui.desk_frames.remove(node);
                 ui.previews.insert(
                     node.clone(),
                     crate::model::Preview::new("", "Preview access unavailable"),
@@ -217,6 +327,9 @@ pub fn pump(ui: &mut Ui) -> bool {
         }
         if !matches!(observer.phase, Phase::Ended(_)) {
             dirty |= observer.pump();
+            if observer.preview_ready() && ui.desk_frames.remove(node).is_some() {
+                dirty = true;
+            }
         }
         true
     });

@@ -6,6 +6,14 @@ terminal it cannot identify exactly.
 
 ## Desk
 
+When you return to a workspace or tab, Desk can show its last fitted screen
+while the live terminal reconnects. Hidden panes release their sizing clients.
+Desk keeps up to 128,000 screen cells in memory across recent panes for at most
+one minute. It checks the terminal identity, dimensions and preview permission
+before showing a saved screen. On a first visit or after a resize you may see
+**Reading screen** briefly. Clicks on a saved screen can focus a pane. Only a
+live, fitted screen can forward a click to an application.
+
 After setup, Desk opens with a narrow sidebar. The numbers above the divider
 select workspaces. Below it, numbers select agents across workspaces. Hover over
 a number to see its name and status. A workspace or tab shows the most urgent
