@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.73
+
+- Keep recent Desk panes visible while switching workspaces or tabs. Wait briefly for Herdr applications to repaint at the fitted size.
+- Skip intermediate connections when cycling quickly through previously viewed workspaces. Hidden panes release their terminal slots.
+- Keep sidebar tooltips off the terminal text and group Desk screen updates on supported Unix terminals.
+
 ## 0.2.0-beta.72
 
 - Click controls inside mouse-enabled Herdr applications in Desk and expanded panes. A click on a fitted live preview reaches the same terminal once Desk confirms control.

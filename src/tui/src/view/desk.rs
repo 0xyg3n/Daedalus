@@ -740,6 +740,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
     // Keep the hovered number, indicator or button visible under the pointer.
     if let Some((at, label)) = ui.tooltip.as_mut() {
         if at.x == edge.x || (side.x..side.right()).contains(&at.x) {
+            // The first border is stable across workspaces. Never flash the
+            // sidebar label over the terminal row beside the pointer.
+            at.y = body.y + 1;
             *label = fit(label, body.width.saturating_sub(2) as usize, &theme);
             at.x = if right {
                 body.right().saturating_sub(width(label) as u16 + 2)

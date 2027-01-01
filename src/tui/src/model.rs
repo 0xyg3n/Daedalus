@@ -1463,6 +1463,8 @@ pub struct Ui {
     pub wall_roster: bool,
     pub previews: HashMap<String, Preview>,
     pub observers: HashMap<String, Embed>,
+    pub desk_frames: HashMap<String, crate::desk_observers::LastFrame>,
+    pub desk_switched: Option<Instant>,
     /// Repeated failures of a single generation must not flood Herdr's attach log.
     pub desk_attempts: HashMap<String, Instant>,
     /// Actual terminal interior after tab, border, divider and sidebar layout.
@@ -2229,8 +2231,10 @@ impl Ui {
                         .map(|n| &n.parent)
                 };
                 if tab(next) != tab(self.tile) {
-                    // An explicit switch back to a tab should fit it immediately.
-                    self.desk_attempts.clear();
+                    // A quick round trip can end on the same target list. It
+                    // still needs a fresh read once navigation settles.
+                    self.desk_switched = Some(Instant::now());
+                    self.last_preview = None;
                 }
             }
             self.desk_scope = None;

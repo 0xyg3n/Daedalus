@@ -170,8 +170,9 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     if matches!(step, crate::Step::Send(_))
         && !ui.action_pending
         && ui.preview_offsets.get(&id).copied().unwrap_or_default() == 0
+        && !ui.desk_frames.contains_key(&id)
         && let Some(stream) = ui.observers.get(&id)
-        && stream.live()
+        && stream.preview_ready()
         && stream.preview_fits()
         && stream.plan.adapter == "herdr-session"
     {
@@ -237,7 +238,12 @@ fn screen<'a>(ui: &'a Ui, id: &str) -> Option<&'a vt100::Screen> {
         return Some(embed.parser.screen());
     }
     if ui.view == View::Desk
-        && let Some(observer) = ui.observers.get(id).filter(|e| e.live())
+        && let Some(frame) = ui.desk_frames.get(id)
+    {
+        return Some(frame.screen.screen());
+    }
+    if ui.view == View::Desk
+        && let Some(observer) = ui.observers.get(id).filter(|e| e.preview_ready())
     {
         return Some(observer.parser.screen());
     }
