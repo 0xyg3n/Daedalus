@@ -946,6 +946,13 @@ impl Embed {
                 if value["full"].as_bool() == Some(true) && self.parser.screen().size() != (h, w) {
                     self.parser = vt100::Parser::new(h, w, 0);
                 }
+                // Native snapshots describe modes relative to a fresh terminal.
+                // A missing enable sequence means the previous app exited.
+                if self.plan.adapter == "native-session" && value["full"] == true {
+                    self.parser.process(
+                        b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l",
+                    );
+                }
                 self.parser.process(&bytes);
                 if self.plan.adapter == "native-session" && self.scrollback_rows == 0 {
                     self.picker_open = self.parser.screen().rows(0, w.min(64)).any(|line| {
@@ -1056,8 +1063,64 @@ impl Embed {
         self.send(&encode_paste(text, bracketed));
     }
 
+    pub fn reports_mouse(&self) -> bool {
+        self.live()
+            && self.preview_access.is_none()
+            && self.mode == Mode::Control
+            && (self.is_tmux() || self.plan.adapter == "native-session")
+            && self.scrollback_rows == 0
+            && self.parser.screen().mouse_protocol_mode() != vt100::MouseProtocolMode::None
+    }
+
+    /// The Herdr session stream carries rendered cells, not the child's mouse
+    /// modes. Its server encodes these events for the running application and
+    /// discards them when reporting is disabled. Never type raw escapes here.
+    fn herdr_mouse(
+        &mut self,
+        kind: MouseEventKind,
+        col: u16,
+        row: u16,
+        modifiers: KeyModifiers,
+    ) -> bool {
+        if self.plan.adapter != "herdr-session"
+            || self.preview_access.is_some()
+            || self.mode != Mode::Control
+            || !self.live()
+            || modifiers.contains(KeyModifiers::SHIFT)
+        {
+            return false;
+        }
+        let (action, button) = match kind {
+            MouseEventKind::Down(b) => ("down", b),
+            MouseEventKind::Up(b) => ("up", b),
+            MouseEventKind::Drag(b) => ("drag", b),
+            MouseEventKind::Moved => ("move", MouseButton::Left),
+            _ => return false,
+        };
+        let button = match button {
+            MouseButton::Left => "left",
+            MouseButton::Middle => "middle",
+            MouseButton::Right => return false, // reserved for the context menu
+        };
+        self.herdr_line(&format!(
+            r#"{{"type":"terminal.mouse","action":"{action}","button":"{button}","column":{col},"row":{row},"modifiers":{}}}"#,modifiers.bits()
+        ));
+        true
+    }
+
+    /// Desk postpones the left press until release so dragging to copy cannot
+    /// also activate a control in the terminal.
+    pub fn herdr_click(&mut self, (row, col): (u16, u16), modifiers: KeyModifiers) -> bool {
+        let (height, width) = self.parser.screen().size();
+        if row >= height || col >= width {
+            return false;
+        }
+        let left = MouseButton::Left;
+        self.herdr_mouse(MouseEventKind::Down(left), col, row, modifiers)
+            && self.herdr_mouse(MouseEventKind::Up(left), col, row, modifiers)
+    }
+
     /// Forward a mouse event if the application asked for mouse reporting.
-    /// Returns false when the event is outside the terminal or unused by it.
     pub fn mouse(&mut self, event: MouseEvent, scroll_rows: u64) -> bool {
         if self.preview_access.is_some() || self.desk_watch() {
             return false;
@@ -1074,12 +1137,11 @@ impl Embed {
             .copied()
             .unwrap_or((event.row - y + self.scroll.0, self.scroll.1));
         let col = (event.column - x).saturating_add(left);
-        if !self.is_tmux() {
-            // Herdr does not forward mouse modes; the wheel scrolls its history.
+        if !self.is_tmux() && !self.reports_mouse() {
             let direction = match event.kind {
                 MouseEventKind::ScrollUp => "up",
                 MouseEventKind::ScrollDown => "down",
-                _ => return false,
+                _ => return self.herdr_mouse(event.kind, col, row, event.modifiers),
             };
             if self.live() {
                 if self.mode == Mode::Control && event.kind == MouseEventKind::ScrollUp {
@@ -1090,6 +1152,12 @@ impl Embed {
                 ));
             }
             return true;
+        }
+        if matches!(
+            event.kind,
+            MouseEventKind::Up(MouseButton::Right) | MouseEventKind::Drag(MouseButton::Right)
+        ) {
+            return false;
         }
         let screen = self.parser.screen();
         match encode_mouse(
@@ -2134,6 +2202,105 @@ fn main() {
         assert!(
             reason.contains("unknown terminal session control option: --bogus"),
             "{reason}"
+        );
+    }
+
+    #[test]
+    fn desk_herdr_click_targets_the_mapped_bottom_row_once_without_typing() {
+        let dir = scratch("herdr-click");
+        let fake = fake_herdr(&dir);
+        let mut plan = herdr_plan(&fake, "control", &[]);
+        plan.node = "pane".into();
+        let mut stream = Embed::start(plan, 5, 40).unwrap();
+        assert!(pump_until(&mut stream, |e| e.live()));
+        let rect = Rect::new(12, 8, 20, 2);
+        stream.origin = Some((12, 8, 20, 2));
+        stream.rows = vec![(3, 0), (4, 20)];
+        let mut ui = crate::Ui {
+            page: crate::WORKSPACES,
+            view: crate::View::Desk,
+            inline_screen: Some(rect),
+            screens: vec![(rect, "pane".into(), stream.rows.clone())],
+            embed: Some(stream),
+            ..Default::default()
+        };
+        let left = MouseButton::Left;
+        let event = |kind| MouseEvent {
+            kind,
+            column: 15,
+            row: 9,
+            modifiers: KeyModifiers::NONE,
+        };
+        for kind in [
+            MouseEventKind::Down(left),
+            MouseEventKind::Up(left),
+            MouseEventKind::Up(left),
+        ] {
+            assert!(matches!(
+                crate::mouse_event(&mut ui, event(kind)),
+                crate::Step::Continue
+            ));
+        }
+        let stream = ui.embed.as_mut().unwrap();
+        assert!(!stream.herdr_click((4, 23), KeyModifiers::SHIFT));
+        assert!(!stream.herdr_click((5, 23), KeyModifiers::NONE));
+        stream.mode = Mode::Observe;
+        assert!(!stream.herdr_click((4, 23), KeyModifiers::NONE));
+        stream.mode = Mode::Control;
+        stream.resize(6, 40);
+        let log = dir.join("log");
+        assert!(pump_until(stream, |_| std::fs::read_to_string(&log)
+            .is_ok_and(|v| v.contains("terminal.resize"))));
+        let input: Vec<_> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(|v| v["type"] == "terminal.input" || v["type"] == "terminal.mouse")
+            .collect();
+        assert_eq!(input,["down","up"].map(|action|serde_json::json!({
+            "type":"terminal.mouse","action":action,"button":"left","column":23,"row":4,"modifiers":0
+        })));
+    }
+
+    #[test]
+    fn native_mouse_reporting_ends_with_the_requesting_application() {
+        let dir = scratch("native-click");
+        let fake = fake_herdr(&dir);
+        let mut plan = herdr_plan(&fake, "control", &[]);
+        plan.adapter = "native-session".into();
+        let mut stream = Embed::start(plan, 5, 40).unwrap();
+        assert!(pump_until(&mut stream, |e| e.live()));
+        let frame = |bytes| {
+            serde_json::to_vec(&serde_json::json!({
+                "type":"terminal.frame","width":40,"height":5,"full":true,"bytes":b64_encode(bytes)
+            }))
+            .unwrap()
+        };
+        stream.origin = Some((10, 2, 40, 5));
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 12,
+            row: 6,
+            modifiers: KeyModifiers::NONE,
+        };
+        stream.on_frame(&frame(b"\x1b[?1002h\x1b[?1006h"));
+        assert!(stream.mouse(down, 3));
+        stream.on_frame(&frame(b"shell"));
+        assert!(!stream.reports_mouse());
+        assert!(!stream.mouse(down, 3));
+        stream.resize(6, 40);
+        let log = dir.join("log");
+        assert!(pump_until(&mut stream, |_| std::fs::read_to_string(&log)
+            .is_ok_and(|v| v.contains("terminal.resize"))));
+        let inputs: Vec<_> = std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(|v| v["type"] == "terminal.input")
+            .collect();
+        assert_eq!(
+            inputs,
+            [serde_json::json!({"type":"terminal.input","bytes":b64_encode(b"\x1b[<0;3;5M")})]
         );
     }
 

@@ -1488,6 +1488,7 @@ pub struct Ui {
     /// Left-button drag that can become `selection`.
     pub text_drag: Option<(String, (u16, u16))>,
     pub text_click: Option<(String, (u16, u16), Instant)>,
+    pub attach_click: Option<crate::select::AttachClick>,
     pub tile_hits: Vec<(ratatui::layout::Rect, usize)>,
     pub quick_hits: Vec<(ratatui::layout::Rect, String)>,
     pub quick_items: Vec<(String, String, String)>,
@@ -2404,6 +2405,7 @@ impl Ui {
         self.select(0, true);
     }
     pub(crate) fn note_navigation(&mut self) {
+        self.attach_click = None;
         self.navigation_revision = self.navigation_revision.wrapping_add(1);
     }
     pub(crate) fn begin_request(&mut self, action: bool, navigation_revision: u64) {

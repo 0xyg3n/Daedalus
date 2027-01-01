@@ -463,6 +463,13 @@ history from any other user's pane or adopt an unmanaged terminal.
 or `inherit`. Set it to `true` with automatic discovery off for native-only
 discovery; `inherit` preserves the earlier automatic-discovery behavior.
 
+In Desk, click a control inside a mouse-enabled terminal application to use it.
+Herdr receives a press and release at the displayed terminal cell. A fitted
+live Herdr preview can take the same click after Desk verifies control.
+When watching or browsing history, click to return to live input first.
+Right-click opens the Daedalus menu. Native terminals pass mouse input to the
+application while it requests mouse reporting.
+
 In Desk, drag over terminal text and release to copy it. Dragging in another
 pane keeps input in the active terminal. A single click enters the pane on
 release. Double-click a word or path to select and copy it. The same copy

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.72
+
+- Click controls inside mouse-enabled Herdr applications in Desk and expanded panes. A click on a fitted live preview reaches the same terminal once Desk confirms control.
+- Forward mouse input to native terminal applications while they request it. Restore normal shell selection when the application exits.
+- Keep drag-to-copy and the right-click menu available in Desk.
+
 ## 0.2.0-beta.71
 
 - Fix a false launch warning when opening a shell from Desk’s **+** button. Herdr workspaces and tabs keep the shell Herdr started, even while its startup scripts are running.

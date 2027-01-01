@@ -60,6 +60,9 @@ impl PendingRequest {
         }
     }
     fn send(self, ui: &mut Ui, host: &mut Host) -> io::Result<()> {
+        if self.value["action"] != "terminal.attach" {
+            ui.attach_click = None;
+        }
         ui.begin_request(is_action(&self.value), self.navigation_revision);
         ui.opening_workspace = self.value["action"] == "project.home-shell";
         host.send(self.value)?;
@@ -703,6 +706,15 @@ fn main() -> io::Result<()> {
                     ui.last_selected = id;
                 }
                 let event = event::read()?;
+                if !matches!(
+                    event,
+                    Event::Mouse(MouseEvent {
+                        kind: MouseEventKind::Moved,
+                        ..
+                    })
+                ) {
+                    ui.attach_click = None;
+                }
                 dirty = true;
                 match event {
                     Event::FocusLost => focused = false,
@@ -1063,6 +1075,10 @@ fn apply_state(ui: &mut Ui, mut state: Snapshot) {
 }
 
 fn open_embed(ui: &mut Ui, plan: &Value) {
+    let click = ui
+        .attach_click
+        .take()
+        .filter(|_| ui.request_navigation_is_current());
     // An attach frame completes the backend action without a following state
     // frame. Stream connection progress belongs to Embed, not the action lock.
     // Release even on malformed plans or failed process startup so retry works.
@@ -1100,6 +1116,9 @@ fn open_embed(ui: &mut Ui, plan: &Value) {
     let stream = match ui.observers.remove(&node) {
         Some(mut observer) if observer.plan.node == node => {
             if observer.activate_preview(&plan) {
+                if let Some(click) = click {
+                    click.deliver(ui, &mut observer);
+                }
                 Ok(observer)
             } else {
                 drop(observer);
@@ -2744,7 +2763,7 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
         return Step::Continue;
     }
     if select::mouse(ui, mouse)
-        || (ui.view == View::Desk
+        || (matches!(ui.view, View::Desk | View::Focus)
             && mouse.kind == MouseEventKind::Down(event::MouseButton::Left)
             && ui.text_drag.is_some())
     {
@@ -2753,6 +2772,12 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
     if ui.inline_screen.is_some()
         && let Some(embed) = ui.embed.as_mut()
         && (embed.mode == Mode::Control || embed.plan.adapter == "native-session")
+        // Desk and Focus dispatch complete Herdr left clicks in desk_release.
+        // Never leak an unmatched release from a divider or another pane.
+        && !(matches!(ui.view, View::Desk | View::Focus)
+            && embed.plan.adapter == "herdr-session"
+            && matches!(mouse.kind, MouseEventKind::Up(event::MouseButton::Left)
+                | MouseEventKind::Drag(event::MouseButton::Left)))
         && embed.mouse(mouse, ui.settings.terminal_scroll_rows)
     {
         return Step::Continue;
