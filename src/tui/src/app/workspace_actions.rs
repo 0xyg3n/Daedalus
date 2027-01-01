@@ -250,7 +250,7 @@ fn exact_group(adapter: &Terminals, pane: &Value) -> Result<Value> {
 }
 fn created_herdr(
     adapter: &Terminals,
-    server: &str,
+    parent: &Value,
     response: &Value,
     launch: &LaunchPlan,
 ) -> Result<Receipt> {
@@ -266,6 +266,7 @@ fn created_herdr(
             None,
         ));
     };
+    let server = text(parent, "session")?;
     pane.insert("backend".into(), "herdr".into());
     pane.insert("server".into(), server.into());
     pane.insert("session".into(), server.into());
@@ -274,6 +275,13 @@ fn created_herdr(
         return Ok(receipt(
             ReceiptState::Unconfirmed,
             "Created terminal did not include its exact generation; no tool was started",
+            None,
+        ));
+    }
+    if pane["terminal_id"] == parent["terminal_id"] || pane["pane_id"] == parent["pane_id"] {
+        return Ok(receipt(
+            ReceiptState::Unconfirmed,
+            "Herdr returned the original terminal. No command was sent.",
             None,
         ));
     }
@@ -333,7 +341,7 @@ pub fn create(
             ],
         );
         return match result {
-            Ok(result) => created_herdr(adapter, server, &result, launch),
+            Ok(result) => created_herdr(adapter, actual, &result, launch),
             Err(_) => Ok(receipt(
                 ReceiptState::Unconfirmed,
                 "Workspace creation is unconfirmed; inspect before retrying",
@@ -510,12 +518,14 @@ pub fn organize(
                     "create",
                     "--workspace",
                     text(&actual, "workspace_id")?,
+                    "--cwd",
+                    launch.cwd.to_str().ok_or("Project path is not UTF-8")?,
                     "--label",
                     value,
                     "--no-focus",
                 ],
             ) {
-                Ok(result) => created_herdr(adapter, &identity.endpoint, &result, launch),
+                Ok(result) => created_herdr(adapter, &actual, &result, launch),
                 Err(_) => Ok(receipt(
                     ReceiptState::Unconfirmed,
                     "Tab creation is unconfirmed; inspect before retrying",
@@ -802,7 +812,7 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]
-    fn herdr_create_and_organize_verify_grouping_and_sanitize_new_shell() {
+    fn herdr_workspaces_and_tabs_reuse_the_shell_and_sanitize_explicit_commands() {
         use std::{fs, os::unix::fs::PermissionsExt};
         let directory =
             std::env::temp_dir().join(format!("daedalus-workspace-actions-{}", std::process::id()));
@@ -865,15 +875,31 @@ mod tests {
         let config = ControlConfig::fresh(&directory).unwrap();
         let launch = launch_plan("shell", &directory, &config, &environment).unwrap();
         let receipt = create(&adapter, Backend::Herdr, "project", Some(&pane), &launch).unwrap();
-        assert_eq!(receipt.state, ReceiptState::Submitted);
+        assert_eq!(receipt.state, ReceiptState::Accepted);
         assert_eq!(
             receipt.terminal.as_ref().unwrap()["terminal_id"],
             "created-generation"
         );
+        assert!(!directory.join("command").exists());
+        let tab = organize(&adapter, &pane, "new-group", "tab2", Some(&launch)).unwrap();
+        assert_eq!(tab.state, ReceiptState::Accepted);
+        assert_eq!(tab.terminal.unwrap()["terminal_id"], "created-generation");
+        let mutation = fs::read_to_string(directory.join("mutation")).unwrap();
+        assert!(mutation.contains(&format!("--cwd\n{}\n", directory.display())));
+        assert!(!directory.join("command").exists());
+
+        let mut explicit = launch.clone();
+        explicit.args = vec!["-c".into(), "echo test".into()];
+        let receipt = create(&adapter, Backend::Herdr, "project", Some(&pane), &explicit).unwrap();
+        assert_eq!(receipt.state, ReceiptState::Submitted);
         let command = fs::read_to_string(directory.join("command")).unwrap();
         assert!(command.contains("exec '/usr/bin/env' '-i'"));
         assert!(!command.contains("BOT_TOKEN"));
         assert!(!command.contains("private-secret"));
+        assert!(command.contains("echo test"));
+        let stale = created_herdr(&adapter, &pane, &json!({"root_pane":pane}), &launch).unwrap();
+        assert_eq!(stale.state, ReceiptState::Unconfirmed);
+        assert!(stale.terminal.is_none());
         fs::write(
             directory.join("response.json"),
             b"{\"root_pane\":{\"pane_id\":\"unknown\"}}",
