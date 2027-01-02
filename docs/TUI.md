@@ -704,6 +704,38 @@ handoff. **Open saved checkpoint here** creates a pane below the selected one.
 Cancelling the launch keeps the checkpoint. Resume and fork require a saved
 native session ID. Context-only checkpoints support handoff.
 
+**Fork this agent** finds the session automatically. Linux can identify Codex
+by the writable rollout file open in the foreground process and Claude by its
+private registration for the current PID, start time and project directory.
+If verification fails, choose **Check again for this session** or hand off
+a private excerpt. Desk never selects the newest session in a directory.
+
+**Switch harness…** lists installed tools with a handoff adapter. Review the
+destination and confirm before Daedalus captures the excerpt. The original
+pane stays open. The new session receives an instruction to read the private
+excerpt. Full native conversation history stays with the original harness.
+
+**New pane** and **Switch harness…** also offer private launch profiles for
+Codex and Claude. In the instance directory, `launch-profiles.json` holds
+an array of objects with `name`, `harness`, an absolute executable script
+path in `program`, its `sha256`, and an optional `history` array of absolute
+native profile directories. Use a distinct directory per route. Matching
+profiles keep a fork on that launcher. A launcher receives native arguments
+and handles its own provider routing. Keep credentials out of these files.
+
+An optional `identity-pins.json` maps short names to objects containing
+`display_name`, the absolute instruction file `path` and its `sha256`.
+Choose the identity before confirming a new agent, fork or handoff. Claude
+gets an appended system prompt file. Codex uses the chosen file as its
+model instructions. Choose **Harness default** to omit this override.
+Daedalus rechecks both pins before launch. The profile files belong to the
+current user and should have mode 0600 on Linux. Launchers need mode 0700.
+
+For generated pane labels that have missing fields, Desk uses available
+agent or harness profile information and the launch model. A Codex model
+marked **(default)** comes from the profile configuration. It may differ
+from a model selected during the session. Custom pane names stay intact.
+
 `daedalus popup` starts in Tetris and selects the invoking Herdr pane when
 discovery resolves it. **F12** closes the popup. Preview and install the
 shortcut with:
@@ -754,6 +786,7 @@ targets the selected terminal. Reopen the menu if that terminal changes.
 | New pane | Reviews a new shell or agent launch in this project. |
 | New workspace… | Chooses a backend, directory, and first shell or agent. |
 | Fork this agent | Starts an independent conversation from the supported agent's native history. |
+| Switch harness… | Starts a new session with a private excerpt after confirmation. |
 | Duplicate view | Opens another view of the same terminal and process. |
 | Choose a linked view | Selects which linked tmux session to use for a shared terminal. |
 | Project · Git review | Inspects working and staged diffs, stages paths, and reviews local commits or worktrees. Also available with F6. |

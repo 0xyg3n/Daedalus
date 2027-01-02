@@ -137,6 +137,33 @@ pub fn title(pane: &Value, hostname: &str) -> String {
         explicit.clear();
     }
     let label = first(pane, &["label"]);
+    // Older automatic names repeat the pane ID and may carry placeholders.
+    // Leave custom names, the transport label and all routing keys untouched.
+    let parts: Vec<_> = label.split(" · ").collect();
+    if let [id, name, harness, model] = parts.as_slice()
+        && *id == s(pane, "pane_id")
+        && *harness == s(pane, "agent")
+        && (*name == "identity unassigned" || *model == "model unreported")
+    {
+        let display = &pane["foreground_display"];
+        let mut fields = Vec::new();
+        if *name != "identity unassigned" {
+            fields.push((*name).to_owned())
+        } else if let Some(name) = display["agent"].as_str() {
+            fields.push(name.to_owned())
+        } else if let Some(profile) = display["profile"].as_str() {
+            fields.push(format!("profile {profile}"))
+        }
+        fields.push((*harness).to_owned());
+        if *model != "model unreported" {
+            fields.push((*model).to_owned())
+        } else if let Some(model) = display["model"].as_str() {
+            fields.push(model.to_owned())
+        } else if let Some(model) = display["default_model"].as_str() {
+            fields.push(format!("{model} (default)"))
+        }
+        return fields.join(" · ");
+    }
     if !label.is_empty() {
         label
     } else if !explicit.is_empty() {
@@ -1425,6 +1452,16 @@ impl Tree {
         } else {
             json!(["Agent", "not reported", "faint"])
         });
+        for (key, label) in [
+            ("agent", "Agent profile"),
+            ("profile", "Harness profile"),
+            ("model", "Launch model"),
+            ("default_model", "Default model"),
+        ] {
+            if let Some(value) = pane["foreground_display"][key].as_str() {
+                rows.push(json!([label, value, "muted"]));
+            }
+        }
         let server = first(pane, &["socket", "server", "session"]);
         let native = backend == "native";
         let session = if native {
@@ -1763,6 +1800,17 @@ impl Tree {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn generated_labels_use_profiles_without_claiming_an_account_or_renaming_custom_titles() {
+        let mut pane = json!({"pane_id":"x","agent":"codex","label":"x · identity unassigned · codex · model unreported","foreground_display":{"profile":"blue","default_model":"demo"}});
+        assert_eq!(title(&pane, ""), "profile blue · codex · demo (default)");
+        pane["foreground_display"] = json!({"agent":"local","model":"small"});
+        assert_eq!(title(&pane, ""), "local · codex · small");
+        pane["label"] = json!("x · named · codex · model unreported");
+        assert_eq!(title(&pane, ""), "named · codex · small");
+        pane["label"] = json!("My project · model unreported");
+        assert_eq!(title(&pane, ""), "My project · model unreported");
+    }
     #[test]
     fn workspace_numbers_follow_native_endpoint_order_including_empty_workspaces() {
         let context = ProjectionContext::default();

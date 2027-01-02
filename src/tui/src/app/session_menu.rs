@@ -32,6 +32,7 @@ pub enum Request {
     Report(String),
     Harness(Box<super::harness_menu::Run>),
     Workspace(Box<WorkspaceRequest>),
+    ProfiledWorkspace(Box<WorkspaceRequest>, Box<super::launch_profiles::Choice>),
     Native(Value),
     Configure {
         expected: Box<ControlConfig>,
@@ -43,13 +44,12 @@ pub enum Request {
     },
     Load(String),
     Remove(String),
-    Live {
-        pane: Value,
-        sid: String,
-    },
+    Live(Value),
+    HandoffTargets,
     Capabilities(String),
     Licenses(String),
     Launch {
+        profile: Box<super::launch_profiles::Choice>,
         checkpoint: Box<Checkpoint>,
         key: Option<String>,
         operation: Operation,
@@ -90,6 +90,7 @@ pub enum Answer {
         checkpoint: Checkpoint,
         source: Value,
     },
+    HandoffTargets(Vec<&'static str>),
     Capabilities(Capabilities),
     Licenses(Vec<super::fork_licenses::Choice>),
     Receipt(Receipt),
@@ -138,6 +139,8 @@ pub struct SessionMenu {
     pending: Option<Pending>,
     view: Option<View>,
     spawn_anchor: Option<Value>,
+    catalog: super::launch_profiles::Catalog,
+    profile: super::launch_profiles::Choice,
 }
 struct Launch {
     checkpoint: Checkpoint,
@@ -233,18 +236,13 @@ enum Stage {
         name: String,
         open_after: bool,
     },
-    SaveSid {
-        pane: Value,
-        name: String,
-        open_after: bool,
-    },
+    Identity(Box<Commit>, String),
     Confirm(Box<Commit>),
     Checkpoint(CheckpointRow),
     Fork {
         pane: Value,
         checkpoint: Checkpoint,
     },
-    ForkSid(Value),
     License {
         checkpoint: Checkpoint,
         key: Option<String>,
@@ -319,6 +317,7 @@ pub fn available(id: &str) -> bool {
                 | "project.home-shell"
                 | "workflow.new"
                 | "terminal.fork"
+                | "terminal.handoff"
                 | "terminal.duplicate"
                 | "terminal.pin"
                 | "terminal.view"
@@ -412,6 +411,8 @@ impl SessionMenu {
         self.pending = None;
         self.view = None;
         self.spawn_anchor = None;
+        self.catalog = Default::default();
+        self.profile = Default::default();
     }
     fn dialog(
         &mut self,
@@ -657,6 +658,22 @@ impl SessionMenu {
             return self.wizard.start(action, config, seq);
         }
         self.spawn_anchor = None;
+        self.catalog = Default::default();
+        self.profile = Default::default();
+        if matches!(
+            action,
+            "terminal.new"
+                | "terminal.new-tab"
+                | "terminal.organize"
+                | "project.new"
+                | "checkpoint.open-here"
+                | "checkpoint.save-open"
+                | "terminal.fork"
+                | "terminal.handoff"
+        ) || action.starts_with("checkpoint:")
+        {
+            self.catalog = source.launch_catalog()?;
+        }
         self.view = Some(view);
         if action == "settings.runtime" {
             return self.choose(
@@ -1173,12 +1190,89 @@ impl SessionMenu {
         ]));
         self.choose(seq,Stage::Checkpoint(row),&title,options,"Choose how to open this checkpoint. Native IDs belong to their original harness; context-only checkpoints use a handoff.")
     }
+    fn preset_options(&self, installed: Option<&[&str]>) -> Vec<Value> {
+        self.catalog
+            .presets
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| installed.is_none_or(|tools| tools.contains(&p.harness.as_str())))
+            .map(|(i, p)| {
+                json!([
+                    format!("preset:{i}"),
+                    p.name,
+                    format!("{} · configured launcher", p.harness)
+                ])
+            })
+            .collect()
+    }
+    fn select_tool(&mut self, value: &str) -> Result<String> {
+        if let Some(index) = value.strip_prefix("preset:") {
+            let preset = self
+                .catalog
+                .presets
+                .get(index.parse::<usize>().map_err(|_| "Invalid preset")?)
+                .ok_or("Missing preset")?
+                .clone();
+            let tool = preset.harness.clone();
+            self.profile.preset = Some(preset);
+            Ok(tool)
+        } else {
+            Ok(value.to_owned())
+        }
+    }
+    fn review_agent(
+        &mut self,
+        seq: &mut u64,
+        commit: Commit,
+        mut description: String,
+        tool: &str,
+    ) -> Result<Outcome> {
+        if let Some(preset) = &self.profile.preset {
+            description.push_str(&format!(
+                "\nLaunch profile: {} · {}",
+                preset.name,
+                preset.program.display()
+            ));
+        }
+        if !matches!(tool, "codex" | "claude") || self.catalog.pins.is_empty() {
+            return self.confirm(seq, commit, &description);
+        }
+        let current = self
+            .spawn_anchor
+            .as_ref()
+            .and_then(|p| p["foreground_display"]["agent"].as_str());
+        let mut options = vec![json!([
+            "none",
+            "Harness default",
+            "Do not add an identity file"
+        ])];
+        for (key, pin) in &self.catalog.pins {
+            let item = json!([
+                format!("pin:{key}"),
+                pin.display_name,
+                format!("{} · pinned instructions", tool)
+            ]);
+            if Some(key.as_str()) == current {
+                options.insert(0, item)
+            } else {
+                options.push(item)
+            }
+        }
+        self.choose(
+            seq,
+            Stage::Identity(Box::new(commit), description),
+            "Choose agent identity",
+            options,
+            "Applies only to this launch. Account credentials and native history stay separate.",
+        )
+    }
     fn workspace_tool(&mut self, seq: &mut u64, request: WorkspaceRequest) -> Result<Outcome> {
         let mut options = vec![json!([
             "shell",
             "Shell only",
             "A plain terminal; start any tool in it later."
         ])];
+        options.extend(self.preset_options(None));
         options.extend(crate::adapters::harnesses::tools().map(|tool| {
             json!([
                 tool.id,
@@ -1366,23 +1460,24 @@ impl SessionMenu {
                     &label,
                 )
             }
-            "terminal.fork" => {
+            "terminal.fork" | "terminal.handoff" => {
                 let Answer::Live {
                     checkpoint: row,
                     source: pane,
                 } = source.session(
                     config,
-                    Request::Live {
-                        pane: pane.clone(),
-                        sid: String::new(),
-                    },
+                    Request::Live(pane),
                 )?
                 else {
                     return Err("Invalid live session response".into());
                 };
+                self.spawn_anchor = Some(pane.clone());
+                if action == "terminal.handoff" {
+                    return self.targets(source,config,seq, row, None, Some(pane));
+                }
                 let mut options = Vec::new();
                 if row.sid.is_empty() {
-                    options.push(json!(["manual","Enter the session ID","This terminal did not report one. Daedalus never guesses it from labels or recent files."]));
+                    options.push(json!(["retry","Check again for this session","No verified session yet. Recheck this pane without launching anything."]));
                 } else {
                     options.push(json!([
                         "fork",
@@ -1528,7 +1623,23 @@ impl SessionMenu {
         config: &ControlConfig,
         seq: &mut u64,
     ) -> Result<Outcome> {
-        if selection.2 != Operation::NativeFork || selection.0.harness != "codex" {
+        if selection.2 != Operation::Handoff {
+            self.profile.preset = self
+                .catalog
+                .presets
+                .iter()
+                .find(|p| {
+                    p.harness == selection.0.harness
+                        && p.history
+                            .iter()
+                            .any(|root| root == std::path::Path::new(&selection.0.profile))
+                })
+                .cloned();
+        }
+        if self.profile.preset.is_some()
+            || selection.2 != Operation::NativeFork
+            || selection.0.harness != "codex"
+        {
             let target = selection.0.harness.clone();
             return self.destinations(selection, &target, source, config, seq, None);
         }
@@ -1552,13 +1663,28 @@ impl SessionMenu {
         self.choose(seq,Stage::License{checkpoint,key,source:source_pane,choices},"Fork with which license?",options,
             "A named license uses its native profile and retains the conversation history. Configure names and home directories in codex-licenses.json, or select another catalog with CODEX_LICENSE_FILE.")
     }
-    fn targets(
+    fn targets<S: Source>(
         &mut self,
+        backend: &mut S,
+        config: &ControlConfig,
         seq: &mut u64,
         checkpoint: Checkpoint,
         key: Option<String>,
         source: Option<Value>,
     ) -> Result<Outcome> {
+        let Answer::HandoffTargets(tools) = backend.session(config, Request::HandoffTargets)?
+        else {
+            return Err("Invalid harness discovery response".into());
+        };
+        if tools.is_empty() {
+            return Err("Install a harness with context handoff support to continue".into());
+        }
+        let mut options = self.preset_options(Some(&tools));
+        options.extend(
+            tools
+                .iter()
+                .map(|h| json!([h, h, "New session using a private terminal excerpt"])),
+        );
         self.choose(
             seq,
             Stage::Target {
@@ -1567,10 +1693,7 @@ impl SessionMenu {
                 source,
             },
             "Continue with",
-            ["claude", "codex", "grok"]
-                .into_iter()
-                .map(|h| json!([h, h, "New session using a private terminal excerpt"]))
-                .collect(),
+            options,
             "",
         )
     }
@@ -1911,9 +2034,12 @@ impl SessionMenu {
                 }
             }
             Stage::WorkspaceTool(mut request) => {
+                let selected = self.select_tool(text)?;
+                let text = selected.as_str();
                 if matches!(text, "codex" | "claude") {
                     let options = super::permissions::choices(text)
                         .iter()
+                        .filter(|choice| choice.0 != "auto" || self.profile.preset.is_none())
                         .map(|c| json!([c.0, c.1, c.2]))
                         .collect::<Vec<_>>();
                     return self.choose(seq,Stage::WorkspacePermission(request,text.into()),"Permissions for this new thread",options,
@@ -1930,7 +2056,28 @@ impl SessionMenu {
                 };
                 super::permissions::parse(&selection)?;
                 request.set_tool(&selection);
-                self.workspace_confirm(seq, *request)
+                let description = request.description();
+                self.review_agent(
+                    seq,
+                    Commit::Workspace(request),
+                    description,
+                    super::permissions::parse(&selection)?.0,
+                )
+            }
+            Stage::Identity(commit, mut description) => {
+                if let Some(key) = text.strip_prefix("pin:") {
+                    let pin = self
+                        .catalog
+                        .pins
+                        .get(key)
+                        .ok_or("Missing identity")?
+                        .clone();
+                    description.push_str(&format!("\nIdentity: {}", pin.display_name));
+                    self.profile.identity = Some((key.into(), pin));
+                } else {
+                    description.push_str("\nIdentity: harness default");
+                }
+                self.confirm(seq, *commit, &description)
             }
 
             Stage::Native(pane) => {
@@ -1959,7 +2106,11 @@ impl SessionMenu {
                 let pane = pick(&panes, text)?;
                 self.for_pane(&action, pane, source, config, seq)
             }
-            Stage::Terminal(pane) => self.for_pane(text, pane, source, config, seq),
+            Stage::Terminal(pane) => {
+                let mut view = self.view.take().ok_or("Missing terminal menu view")?;
+                view.selected = Some(pane);
+                self.start(text, view, source, config, seq)
+            }
             Stage::LinkedViews(panes) => self.confirm(
                 seq,
                 Commit::Terminal {
@@ -1997,48 +2148,11 @@ impl SessionMenu {
                             "Visible output + session reference if available",
                             "Save the last 120 lines privately, even without a native session ID; context-only saves support handoff, not native resume or fork."
                         ]),
-                        json!([
-                            "manual",
-                            "Enter a session ID",
-                            "Use an ID you already know; it will be marked as user supplied."
-                        ]),
                     ],
                     "",
                 )
             }
             Stage::SaveKind {
-                pane,
-                name,
-                open_after,
-            } => {
-                if text == "manual" {
-                    self.input(
-                        seq,
-                        Stage::SaveSid {
-                            pane,
-                            name,
-                            open_after,
-                        },
-                        "Native session ID",
-                    )
-                } else {
-                    let label = format!("Save private checkpoint for {}", description(&pane));
-                    self.confirm(
-                        seq,
-                        Commit::Save {
-                            pane,
-                            open_after,
-                            request: SaveRequest {
-                                name,
-                                sid: String::new(),
-                                include_output: text == "context",
-                            },
-                        },
-                        &label,
-                    )
-                }
-            }
-            Stage::SaveSid {
                 pane,
                 name,
                 open_after,
@@ -2051,8 +2165,8 @@ impl SessionMenu {
                         open_after,
                         request: SaveRequest {
                             name,
-                            sid: text.into(),
-                            include_output: false,
+                            sid: String::new(),
+                            include_output: text == "context",
                         },
                     },
                     &label,
@@ -2073,7 +2187,7 @@ impl SessionMenu {
                         row.checkpoint.name
                     ),
                 ),
-                "handoff" => self.targets(seq, row.checkpoint, Some(row.key), None),
+                "handoff" => self.targets(source, config, seq, row.checkpoint, Some(row.key), None),
                 _ => self.fork_license(
                     (
                         row.checkpoint,
@@ -2091,8 +2205,8 @@ impl SessionMenu {
                 ),
             },
             Stage::Fork { pane, checkpoint } => match text {
-                "manual" => self.input(seq, Stage::ForkSid(pane), "Native session ID"),
-                "handoff" => self.targets(seq, checkpoint, None, Some(pane)),
+                "retry" => self.for_pane("terminal.fork", pane, source, config, seq),
+                "handoff" => self.targets(source, config, seq, checkpoint, None, Some(pane)),
                 _ => self.fork_license(
                     (checkpoint, None, Operation::NativeFork, Some(pane)),
                     source,
@@ -2100,27 +2214,6 @@ impl SessionMenu {
                     seq,
                 ),
             },
-            Stage::ForkSid(pane) => {
-                let Answer::Live {
-                    checkpoint: row,
-                    source: pane,
-                } = source.session(
-                    config,
-                    Request::Live {
-                        pane: pane.clone(),
-                        sid: text.into(),
-                    },
-                )?
-                else {
-                    return Err("Invalid live session response".into());
-                };
-                self.fork_license(
-                    (row, None, Operation::NativeFork, Some(pane)),
-                    source,
-                    config,
-                    seq,
-                )
-            }
             Stage::License {
                 checkpoint,
                 key,
@@ -2152,14 +2245,17 @@ impl SessionMenu {
                 checkpoint,
                 key,
                 source: source_pane,
-            } => self.destinations(
-                (checkpoint, key, Operation::Handoff, source_pane),
-                text,
-                source,
-                config,
-                seq,
-                None,
-            ),
+            } => {
+                let selected = self.select_tool(text)?;
+                self.destinations(
+                    (checkpoint, key, Operation::Handoff, source_pane),
+                    &selected,
+                    source,
+                    config,
+                    seq,
+                    None,
+                )
+            }
             Stage::Destination {
                 checkpoint,
                 key,
@@ -2193,7 +2289,8 @@ impl SessionMenu {
                 if let Some(choice) = &license {
                     label.push_str(&format!("\nLicense: {}\nNative profile: {}\nThe selected conversation history is copied to this profile. The source profile and saved checkpoint are retained.",choice.name,choice.home.display()));
                 }
-                self.confirm(
+                let tool = target.harness.clone();
+                self.review_agent(
                     seq,
                     Commit::Launch(Box::new(Launch {
                         checkpoint,
@@ -2205,7 +2302,8 @@ impl SessionMenu {
                         placement,
                         license,
                     })),
-                    &label,
+                    label,
+                    &tool,
                 )
             }
             Stage::Confirm(commit) => {
@@ -2392,6 +2490,9 @@ impl SessionMenu {
             _ => false,
         };
         let request = match commit {
+            Commit::Workspace(request) if self.profile.active() => {
+                Request::ProfiledWorkspace(request, Box::new(std::mem::take(&mut self.profile)))
+            }
             Commit::Workspace(request) => Request::Workspace(request),
             Commit::Native(pane) => {
                 return self.dialog(
@@ -2406,6 +2507,7 @@ impl SessionMenu {
             Commit::Save { pane, request, .. } => Request::Save { pane, request },
             Commit::Remove(key) => Request::Remove(key),
             Commit::Launch(launch) => Request::Launch {
+                profile: Box::new(std::mem::take(&mut self.profile)),
                 checkpoint: Box::new(launch.checkpoint),
                 key: launch.key,
                 operation: launch.operation,
@@ -2516,6 +2618,7 @@ mod tests {
 
     #[derive(Default)]
     struct Mock {
+        catalog: crate::app::launch_profiles::Catalog,
         shell_receipt: Option<Receipt>,
         save_reply: Option<CheckpointRow>,
         launch_receipt: Option<Receipt>,
@@ -2542,6 +2645,9 @@ mod tests {
         }
     }
     impl Source for Mock {
+        fn launch_catalog(&self) -> Result<crate::app::launch_profiles::Catalog> {
+            Ok(self.catalog.clone())
+        }
         fn configuration_file(&mut self, expected: &ControlConfig) -> Result<std::path::PathBuf> {
             let path = self
                 .configuration_directory
@@ -2623,16 +2729,16 @@ mod tests {
                     Answer::Saved(row)
                 }
                 Request::Licenses(_) => Answer::Licenses(self.licenses.clone()),
-                Request::Live { pane, sid } => {
+                Request::HandoffTargets => Answer::HandoffTargets(vec!["codex", "claude", "pi"]),
+                Request::Live(pane) => {
                     let mut frozen = pane.clone();
                     frozen["_daedalus_handoff_process"] = json!({"pid":123,"start":"456","argv_hash":"fixture","cwd":crate::test_support::path("/tmp/project"),"profile":""});
-                    frozen["_fixture_supplied_sid"] = json!(sid);
                     let mut row = checkpoint();
                     if self.codex {
                         row.harness = "codex".into();
                     }
                     if self.missing_sid {
-                        row.sid = sid.clone();
+                        row.sid.clear();
                     }
                     Answer::Live {
                         checkpoint: row,
@@ -3197,19 +3303,18 @@ mod tests {
         }
     }
     #[test]
-    fn codex_fork_license_is_reviewed_and_kept_for_saved_live_and_manual_sources() {
+    fn codex_fork_license_is_reviewed_and_kept_for_saved_and_live_sources() {
         let choice: super::super::fork_licenses::Choice = serde_json::from_value(json!({
             "name":"fixture-license","home":crate::test_support::path("/tmp/selected-profile"),
             "catalog":crate::test_support::path("/tmp/catalog.json"),"catalog_sha256":"fixture"
         }))
         .unwrap();
-        for entry in ["saved", "live", "manual"] {
+        for entry in ["saved", "live"] {
             let (mut menu, mut source, mut seq) = (
                 SessionMenu::default(),
                 Mock {
                     supported: true,
                     codex: true,
-                    missing_sid: entry == "manual",
                     licenses: vec![choice.clone()],
                     ..Mock::default()
                 },
@@ -3225,16 +3330,7 @@ mod tests {
                 reply(&mut menu, &mut source, &mut seq, json!("fork")).unwrap()
             } else {
                 let first = start(&mut menu, &mut source, &mut seq, "terminal.fork");
-                if entry == "manual" {
-                    reply(&mut menu, &mut source, &mut seq, json!("manual")).unwrap();
-                    reply(
-                        &mut menu,
-                        &mut source,
-                        &mut seq,
-                        json!("12345678-abcd-4000-8000-123456789abc"),
-                    )
-                    .unwrap()
-                } else {
+                {
                     assert!(
                         first.frames[0]["options"]
                             .as_array()
@@ -3338,6 +3434,28 @@ mod tests {
     }
 
     #[test]
+    fn full_menu_enters_the_same_project_and_orchestration_handlers_as_direct_actions() {
+        let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);
+        start(&mut menu, &mut source, &mut seq, "synthetic-node");
+        let result = reply(
+            &mut menu,
+            &mut source,
+            &mut seq,
+            json!("workspace.orchestrate"),
+        )
+        .unwrap();
+        assert_eq!(result.frames[0]["title"], "Agent orchestration");
+        menu.cancel();
+        start(&mut menu, &mut source, &mut seq, "synthetic-node");
+        assert_eq!(
+            reply(&mut menu, &mut source, &mut seq, json!("project.review"))
+                .err()
+                .as_deref(),
+            Some("Project Git operations are unavailable for this source")
+        );
+        assert!(source.requests.is_empty());
+    }
+    #[test]
     fn attach_watch_preserve_existing_frame_and_terminal_menu_keeps_icons() {
         let (mut menu, mut source, mut seq) = (SessionMenu::default(), Mock::default(), 0);
         for (action, mode) in [
@@ -3350,8 +3468,8 @@ mod tests {
             assert_eq!(outcome.frames[0]["plan"]["node"], "synthetic-node");
         }
         let outcome = start(&mut menu, &mut source, &mut seq, "synthetic-node");
-        assert_eq!(outcome.frames[0]["options"].as_array().unwrap().len(), 21);
-        assert_eq!(outcome.frames[0]["icons"].as_array().unwrap().len(), 21);
+        assert_eq!(outcome.frames[0]["options"].as_array().unwrap().len(), 22);
+        assert_eq!(outcome.frames[0]["icons"].as_array().unwrap().len(), 22);
         assert!(
             outcome.frames[0]["options"]
                 .as_array()
@@ -3499,33 +3617,108 @@ mod tests {
         assert!(source.requests.is_empty());
     }
     #[test]
-    fn manual_live_id_uses_newly_frozen_source_from_second_read() {
-        let (mut menu, mut source, mut seq) = (
-            SessionMenu::default(),
-            Mock {
+    fn new_agent_and_handoff_confirm_identity_and_profile_before_any_launch() {
+        use crate::app::launch_profiles::*;
+        for action in ["terminal.new", "terminal.handoff", "terminal.fork"] {
+            let mut source = Mock {
                 supported: true,
-                missing_sid: true,
                 ..Mock::default()
-            },
-            0,
-        );
-        start(&mut menu, &mut source, &mut seq, "terminal.fork");
-        for value in ["manual", "manual-session", "0", "yes"] {
-            reply(&mut menu, &mut source, &mut seq, json!(value)).unwrap();
+            };
+            source.catalog.presets.push(Preset {
+                name: "Fixture local".into(),
+                harness: "codex".into(),
+                program: "/mock/local".into(),
+                sha256: String::new(),
+                history: vec![],
+            });
+            source.catalog.pins.insert(
+                "review".into(),
+                Pin {
+                    display_name: "Reviewer".into(),
+                    path: "/mock/role".into(),
+                    sha256: String::new(),
+                },
+            );
+            let (mut menu, mut seq) = (SessionMenu::default(), 0);
+            start(&mut menu, &mut source, &mut seq, action);
+            for input in match action {
+                "terminal.new" => ["preset:0", "full"],
+                "terminal.handoff" => ["preset:0", "0"],
+                _ => ["fork", "0"],
+            } {
+                reply(&mut menu, &mut source, &mut seq, json!(input)).unwrap();
+            }
+            let review = reply(&mut menu, &mut source, &mut seq, json!("pin:review")).unwrap();
+            let label = review.frames[0]["description"].as_str().unwrap();
+            assert!(label.contains("Reviewer"));
+            assert_eq!(label.contains("Fixture local"), action != "terminal.fork");
+            assert!(
+                !source
+                    .requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Launch { .. } | Request::ProfiledWorkspace(..)))
+            );
+            reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+            let profile = match source.requests.last().unwrap() {
+                Request::Launch { profile, .. } | Request::ProfiledWorkspace(_, profile) => profile,
+                _ => panic!("Missing reviewed launch"),
+            };
+            assert_eq!(profile.identity.as_ref().unwrap().0, "review");
+            assert_eq!(profile.preset.is_some(), action != "terminal.fork");
         }
-        match source.requests.last().unwrap() {
-            Request::Launch {
+    }
+    #[test]
+    fn live_fork_rechecks_without_manual_ids_and_handoff_preserves_the_source() {
+        for action in ["terminal.fork", "terminal.handoff"] {
+            let (mut menu, mut source, mut seq) = (
+                SessionMenu::default(),
+                Mock {
+                    supported: true,
+                    missing_sid: true,
+                    ..Mock::default()
+                },
+                0,
+            );
+            let first = start(&mut menu, &mut source, &mut seq, action);
+            let options = first.frames[0]["options"].as_array().unwrap();
+            assert!(options.iter().all(|o| o[0] != "manual"));
+            if action == "terminal.fork" {
+                assert!(options.iter().all(|o| o[0] != "fork"));
+                source.missing_sid = false;
+                reply(&mut menu, &mut source, &mut seq, json!("retry")).unwrap();
+                reply(&mut menu, &mut source, &mut seq, json!("fork")).unwrap();
+            } else {
+                assert!(options.iter().any(|o| o[0] == "pi"));
+                reply(&mut menu, &mut source, &mut seq, json!("codex")).unwrap();
+            }
+            reply(&mut menu, &mut source, &mut seq, json!("0")).unwrap();
+            assert!(
+                !source
+                    .requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Launch { .. }))
+            );
+            reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+            let Request::Launch {
                 checkpoint,
+                operation,
                 source: Some(frozen),
                 ..
-            } => {
-                assert_eq!(checkpoint.sid, "manual-session");
-                assert_eq!(frozen["_fixture_supplied_sid"], "manual-session");
-                assert_eq!(frozen["_daedalus_handoff_process"]["argv_hash"], "fixture");
-            }
-            _ => panic!("Expected frozen manual session launch"),
+            } = source.requests.last().unwrap()
+            else {
+                panic!("missing launch")
+            };
+            assert_eq!(frozen["_daedalus_handoff_process"]["argv_hash"], "fixture");
+            assert_eq!(checkpoint.sid.is_empty(), action == "terminal.handoff");
+            assert_eq!(
+                *operation,
+                if action == "terminal.fork" {
+                    Operation::NativeFork
+                } else {
+                    Operation::Handoff
+                }
+            );
         }
-        assert!(source.layouts.is_empty());
     }
     #[test]
     fn new_tmux_window_is_an_explicit_confirmed_destination() {

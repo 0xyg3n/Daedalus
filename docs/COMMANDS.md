@@ -7,6 +7,16 @@ On Linux, `daedalus bash` opens an interactive Bash in the current folder. `daed
 In a controlled native pane, **Ctrl+] then F** toggles a larger terminal canvas for clipped interactive menus. Daedalus also requests at least 96 columns and 32 rows when it recognizes the boxed Hermes Model Picker title. The visible tile keeps its size.
 `daedalus identity` shows the instance name, workspace and effective native profile directories. `daedalus identity name NAME` updates the instance name. `daedalus identity profile claude DIRECTORY` sets Claude's existing account directory; `inherit` clears the override. The same form works for Codex and Grok. Existing running tools keep their launch profile. For an existing Armonia identity, use `daedalus agent-identity --help` for preview, apply and status.
 
+## Herdr pane API
+
+Use `daedalus --session NAME pane list`, `daedalus --session NAME pane get PANE_ID`,
+`daedalus pane --help` or `daedalus api schema` with Herdr installed.
+These commands invoke the local Herdr CLI directly. Arguments, output and exit
+status follow Herdr. The optional `DAEDALUS_HERDR_BIN` selects its executable.
+The native Herdr socket and permission model apply. Write operations take
+effect immediately. For reviewed actions with a saved terminal generation
+or for other backends, use `daedalus terminal --help`.
+
 ## Local pane access
 
 `daedalus access on` enables access records for this OS user. `access history` shows UTC time, the Daedalus reader, read type, result and a terminal-generation key. `access badge` shows the most recent event for 12 seconds. The dashboard footer also shows this badge. Identical reads are coalesced within ten seconds. History is capped at 2,048 rows and pruned to seven days on writes. `access deny KEY` blocks future adapter previews and captures for that exact generation and records VIOLATION on a blocked attempt. `access allow KEY` lifts the rule. `access off` disables collection and enforcement; existing history remains available.
@@ -748,6 +758,8 @@ Native model selection is shown as potentially billable: the audited validation 
 Native controls require the registration instance to match the selected configuration identity. A saved registration is not silently adopted after changing that identity. The verified instance is included in the review.
 
 Workspace selection recording is controlled by `ui.workspace_usage_recording` (default `true`). Turning it off stops sampling without deleting existing aggregates; re-enabling starts a fresh interval. The read-only `workspace-usage` API can still read retained history and reports whether recording is enabled in the saved configuration. Native inventory uses the saved discovery policy; aggregate projection/SQL uses the Workspace usage policy. Retention defaults to zero (keep all); a positive number expires old aggregate rows during a successful sample and does not compact the database file or delete native session history. Budget exhaustion refuses the complete sample/projection; unfinished sampling writes are rolled back.
+
+**Fork this agent** discovers the session ID automatically. **Switch harness…** opens a confirmed handoff with a private terminal excerpt in a new pane. The original keeps running.
 
 In the pane context menu, save a named checkpoint, save and open it in a new pane, or open an existing checkpoint beside the clicked pane. Launches use the existing fork/resume/handoff checks and an exact destination confirmation. F11 or a Tetris pane’s [+] button expands it; [Tetris] returns with its layout and input stream retained.
 

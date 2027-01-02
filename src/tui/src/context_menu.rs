@@ -28,6 +28,8 @@ pub struct Menu {
     pub target: String,
     pub focused: String,
     anchor: String,
+    anchor_key: String,
+    focused_key: String,
     group_target: bool,
     category: String,
     category_hits: Vec<(Rect, String)>,
@@ -149,9 +151,8 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         }
         let group = match action.id.as_str() {
             "project.review" | "workspace.orchestrate" => "Project & agents",
-            "checkpoint.save" | "terminal.fork" | "terminal.duplicate" | "terminal.views" => {
-                "Session"
-            }
+            "checkpoint.save" | "terminal.fork" | "terminal.handoff" | "terminal.duplicate"
+            | "terminal.views" => "Session",
             "terminal.new" => "New pane",
             "terminal.organize" | "terminal.rename" | "terminal.pin" => "Organize",
             "terminal.close" | "terminal.interrupt" => "Control",
@@ -359,8 +360,23 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         "Control",
     ];
     for row in &mut rows {
+        if let Some(node) = selected {
+            row.enabled &= match row.id.as_str() {
+                "terminal.views" => node.backend == "tmux" && node.linked > 1,
+                "terminal.focus" | "terminal.native" => node.backend != "native",
+                "terminal.fork" | "terminal.handoff" => node.is_agent(),
+                _ => true,
+            };
+        }
         if !row.enabled {
             row.note = match row.id.as_str() {
+                "terminal.fork" | "terminal.handoff" => {
+                    "Select a running agent to fork or switch harness."
+                }
+                "terminal.views" => "Requires a tmux pane with another linked view.",
+                "terminal.focus" | "terminal.native" => {
+                    "Use Type in pane or Watch for this native terminal."
+                }
                 "copy" => "Select text in this pane first with Shift+drag, then copy.",
                 "swap" => "Select a different pane in this same Tetris tab first.",
                 "native-swap" => "Requires two different Herdr panes in the same native tab.",
@@ -582,7 +598,14 @@ pub fn show(ui: &mut Ui, target: &str, x: u16, y: u16) {
     if let Some(embed) = ui.embed.as_mut() {
         embed.prefix = false;
     }
+    let key = |id: &str| {
+        ui.terminal_node(id)
+            .map(|node| node.terminal_identity_key().to_owned())
+            .unwrap_or_default()
+    };
     ui.context = Some(Menu {
+        anchor_key: key(&anchor),
+        focused_key: key(&focused),
         target,
         focused,
         anchor,
@@ -1000,6 +1023,25 @@ fn activate(ui: &mut Ui) -> Step {
         ui.status_error = true;
         return Step::Continue;
     }
+    let stale = |id: &str, key: &str| {
+        ui.terminal_node(id)
+            .is_none_or(|node| node.conflicted || node.terminal_identity_key() != key)
+    };
+    if (!menu.group_target || !menu.anchor.is_empty())
+        && (stale(&menu.anchor, &menu.anchor_key)
+            || menu.group_target && !ui.within_scope(&menu.anchor, &menu.target))
+        || matches!(id.as_str(), "swap" | "native-swap")
+            && (stale(&menu.focused, &menu.focused_key)
+                || ui
+                    .terminal_node(&menu.anchor)
+                    .zip(ui.terminal_node(&menu.focused))
+                    .is_none_or(|(a, b)| a.parent != b.parent))
+    {
+        ui.status =
+            "The clicked pane changed or is ambiguous. Refresh and open its menu again.".into();
+        ui.status_error = true;
+        return Step::Continue;
+    }
     if menu.anchor.is_empty()
         && ui.snapshot.terminals == 0
         && matches!(id.as_str(), "terminal.new" | "terminal.shell-below")
@@ -1007,6 +1049,18 @@ fn activate(ui: &mut Ui) -> Step {
         return crate::quick_action(ui, &id);
     }
     match id.as_str() {
+        "copy" => {
+            if !ui
+                .selection
+                .as_ref()
+                .is_some_and(|(pane, _, _)| pane == &menu.anchor)
+                || !crate::select::copy(ui)
+            {
+                ui.status = "Select text in this pane again to copy it.".into();
+                ui.status_error = true;
+            }
+            return Step::Continue;
+        }
         "workspace.orchestrate" | "project.review" => {
             return Step::Send(crate::terminal_request(ui, &id, &menu.anchor));
         }
@@ -1050,16 +1104,6 @@ fn activate(ui: &mut Ui) -> Step {
         }
         _ => {}
     }
-    if ui
-        .terminal_node(&menu.anchor)
-        .is_none_or(|node| node.conflicted)
-        || menu.group_target && !ui.within_scope(&menu.anchor, &menu.target)
-    {
-        ui.status =
-            "The clicked pane changed or is ambiguous. Refresh and open its menu again.".into();
-        ui.status_error = true;
-        return Step::Continue;
-    }
     if ui.view == View::Map {
         crate::map::choose(ui, &menu.anchor);
     } else {
@@ -1090,21 +1134,12 @@ fn activate(ui: &mut Ui) -> Step {
             crate::map::reset(ui);
             crate::switch_view(ui, View::Map)
         }
-        "map" => crate::switch_view(ui, View::Map),
         "cube" => crate::switch_view(ui, View::Cube),
         "fullscreen" => {
             if ui.view == View::Map {
                 crate::map::choose(ui, &menu.target);
             }
             crate::toggle_fullscreen(ui)
-        }
-        "theme" => {
-            crate::change_option(ui, crate::options::Item::Palette, true);
-            Step::Continue
-        }
-        "options" => {
-            crate::open_options(ui);
-            Step::Continue
         }
         "native-swap" => {
             let mut request = crate::terminal_request(ui, "terminal.swap", &menu.focused);
@@ -1116,12 +1151,14 @@ fn activate(ui: &mut Ui) -> Step {
             ui.reveal(&menu.focused);
             Step::Continue
         }
-        "copy" => {
-            crate::select::copy(ui);
-            Step::Continue
-        }
         "menu" => Step::Send(crate::terminal_request(ui, &menu.target, &menu.target)),
-        "terminal.attach" | "terminal.watch" => crate::quick_action(ui, &id),
+        "terminal.attach" | "terminal.watch" => {
+            if ui.selected_terminal().as_deref() == Some(menu.anchor.as_str()) {
+                crate::quick_action(ui, &id)
+            } else {
+                Step::Send(crate::terminal_request(ui, &id, &menu.anchor))
+            }
+        }
         _ => Step::Send(crate::terminal_request(ui, &id, &menu.anchor)),
     }
 }
@@ -1137,19 +1174,26 @@ fn move_choice(menu: &mut Menu, forward: bool) {
 pub fn key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
     let menu = ui.context.as_mut()?;
     let len = filtered(menu).len();
-    if let KeyCode::F(number) = key.code {
-        let shortcut = format!("F{number}");
-        if let Some(index) = menu
+    let shortcut = match key.code {
+        KeyCode::F(number) => Some(format!("F{number}")),
+        KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::ALT) => {
+            Some("Alt+C".into())
+        }
+        _ if crate::clipboard::copy_key(key) => Some("Ctrl+C".into()),
+        KeyCode::Char(',') if key.modifiers.is_empty() && menu.query.is_empty() => Some(",".into()),
+        _ => None,
+    };
+    if let Some(shortcut) = shortcut
+        && let Some(index) = menu
             .actions
             .iter()
             .position(|a| a.enabled && a.key == shortcut)
-        {
-            menu.query.clear();
-            menu.category.clear();
-            menu.hits.clear();
-            menu.selected = index;
-            return Some(activate(ui));
-        }
+    {
+        menu.query.clear();
+        menu.category.clear();
+        menu.hits.clear();
+        menu.selected = index;
+        return Some(activate(ui));
     }
     match key.code {
         KeyCode::Tab | KeyCode::Right => cycle_category(menu, true),
@@ -1241,6 +1285,7 @@ mod tests {
                 parent: "tab".into(),
                 kind: "pane".into(),
                 backend: "herdr".into(),
+                agent: true,
                 tile: Some(Tile::default()),
                 ..Node::default()
             });
@@ -1497,6 +1542,46 @@ mod tests {
         assert_eq!(request["action"], "checkpoint.quick");
     }
     #[test]
+    fn neither_a_reused_pane_slot_nor_a_replaced_swap_peer_inherits_a_menu() {
+        for (id, index) in [
+            ("terminal.handoff", 1),
+            ("terminal.fork", 1),
+            ("project.review", 1),
+            ("workspace.orchestrate", 1),
+            ("terminal.close", 1),
+            ("native-swap", 0),
+        ] {
+            let mut ui = fixture();
+            open_b(&mut ui);
+            let menu = ui.context.as_mut().unwrap();
+            menu.selected = menu
+                .actions
+                .iter()
+                .position(|a| a.id == id && a.enabled)
+                .unwrap();
+            ui.snapshot.tree[index].terminal_key = "replacement".into();
+            assert!(matches!(activate(&mut ui), Step::Continue));
+            assert!(ui.status_error && ui.context.is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn menu_gates_agent_and_link_actions_and_honors_modified_shortcuts() {
+        let mut ui = fixture();
+        ui.snapshot.tree[1].agent = false;
+        open_b(&mut ui);
+        let menu = ui.context.as_ref().unwrap();
+        for id in ["terminal.fork", "terminal.handoff", "terminal.views"] {
+            assert!(menu.actions.iter().any(|a| a.id == id && !a.enabled));
+        }
+        key(
+            &mut ui,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT),
+        );
+        assert_eq!(ui.view, View::Cube);
+        assert!(ui.context.is_none());
+    }
+    #[test]
     fn every_backend_action_dispatches_to_the_clicked_pane_and_changed_targets_are_rejected() {
         let mut ui = fixture();
         ui.snapshot.checkpoints = 1;
@@ -1508,32 +1593,47 @@ mod tests {
             .actions
             .iter()
             .filter(|a| {
-                a.enabled && (a.id.starts_with("terminal.") || a.id.starts_with("checkpoint."))
+                a.enabled
+                    && (a.id.starts_with("terminal.")
+                        || a.id.starts_with("checkpoint.")
+                        || matches!(
+                            a.id.as_str(),
+                            "project.review"
+                                | "workspace.orchestrate"
+                                | "telegram.route"
+                                | "layout.open"
+                                | "layout.save"
+                                | "project.new"
+                        ))
             })
             .map(|a| a.id.clone())
             .collect::<Vec<_>>();
         assert!(
-            actions.contains(&"checkpoint.save-open".into())
+            actions.contains(&"terminal.handoff".into())
+                && actions.contains(&"checkpoint.save-open".into())
                 && actions.contains(&"checkpoint.open-here".into())
         );
         for action in actions {
-            let mut ui = fixture();
-            ui.snapshot.checkpoints = 1;
-            open_b(&mut ui);
-            let index = ui
-                .context
-                .as_ref()
-                .unwrap()
-                .actions
-                .iter()
-                .position(|a| a.id == action)
-                .unwrap();
-            ui.context.as_mut().unwrap().selected = index;
-            let Step::Send(request) = activate(&mut ui) else {
-                panic!("missing backend request: {action}")
-            };
-            assert_eq!(request["action"], action);
-            assert_eq!(request["node"], "b");
+            for view in [View::Desk, View::Tree, View::Map] {
+                let mut ui = fixture();
+                ui.view = view;
+                ui.snapshot.checkpoints = 1;
+                open_b(&mut ui);
+                let index = ui
+                    .context
+                    .as_ref()
+                    .unwrap()
+                    .actions
+                    .iter()
+                    .position(|a| a.id == action)
+                    .unwrap();
+                ui.context.as_mut().unwrap().selected = index;
+                let Step::Send(request) = activate(&mut ui) else {
+                    panic!("missing backend request: {action}")
+                };
+                assert_eq!(request["action"], action);
+                assert_eq!(request["node"], "b", "{action} in {view:?}");
+            }
         }
         let mut ui = fixture();
         open_b(&mut ui);

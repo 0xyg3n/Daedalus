@@ -633,6 +633,29 @@ impl WorkspaceRequest {
         environment: &BTreeMap<String, String>,
         directory: &Path,
     ) -> Result<Receipt> {
+        self.apply_profile(adapter, config, environment, directory, &Default::default())
+    }
+    pub(super) fn apply_profile(
+        self,
+        adapter: &Terminals,
+        config: &ControlConfig,
+        environment: &BTreeMap<String, String>,
+        directory: &Path,
+        profile: &super::launch_profiles::Choice,
+    ) -> Result<Receipt> {
+        let configure = |tool: &str, launch: &mut LaunchPlan| -> Result<()> {
+            let harness = super::permissions::parse(tool)?.0;
+            profile.apply(directory, harness, launch)?;
+            if profile.preset.is_none() {
+                super::gateway::wrap(
+                    directory,
+                    harness,
+                    launch,
+                    &std::env::current_exe().map_err(|_| "Cannot locate native launcher")?,
+                )?;
+            }
+            Ok(())
+        };
         let mut adapter = adapter.clone();
         adapter.apply_settings(&config.runtime)?;
         let adapter = &adapter;
@@ -645,12 +668,7 @@ impl WorkspaceRequest {
                 tool,
             } => {
                 let mut launch = launch_plan(&tool, Path::new(&cwd), config, environment)?;
-                super::gateway::wrap(
-                    directory,
-                    super::permissions::parse(&tool)?.0,
-                    &mut launch,
-                    &std::env::current_exe().map_err(|_| "Cannot locate native launcher")?,
-                )?;
+                configure(&tool, &mut launch)?;
                 create(adapter, backend, &name, anchor.as_ref(), &launch)
             }
             Self::Organize {
@@ -679,12 +697,7 @@ impl WorkspaceRequest {
                     None
                 };
                 if let Some(launch) = &mut launch {
-                    super::gateway::wrap(
-                        directory,
-                        super::permissions::parse(&tool)?.0,
-                        launch,
-                        &std::env::current_exe().map_err(|_| "Cannot locate native launcher")?,
-                    )?;
+                    configure(&tool, launch)?;
                 }
                 organize(adapter, &pane, &operation, &label, launch.as_ref())
             }

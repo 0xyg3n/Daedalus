@@ -3591,3 +3591,37 @@ fn workspace_usage_saved_switch_controls_real_backend_and_read_only_cli_respects
     assert!(String::from_utf8_lossy(&result.stderr).contains("workspace_usage_output_limit_bytes"));
     assert_eq!(fs::read(&database).unwrap(), before);
 }
+
+#[test]
+fn herdr_pane_api_preserves_arguments_bytes_and_status_without_discovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let adapter = f.0.join("herdr-fixture");
+    fs::write(&adapter, "#!/bin/sh\nprintf '%s\\000' \"$@\"\nexit 23\n").unwrap();
+    fs::set_permissions(&adapter, fs::Permissions::from_mode(0o700)).unwrap();
+    for args in [
+        vec![
+            "--session",
+            "fixture",
+            "pane",
+            "send-text",
+            "--pane",
+            "p2",
+            "two words; $x",
+        ],
+        vec!["pane", "list"],
+        vec!["api", "schema"],
+        vec!["--session", "fixture", "api", "snapshot"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_daedalus-tui"))
+            .env_clear()
+            .env("DAEDALUS_HERDR_BIN", &adapter)
+            .current_dir(&f.0)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(23));
+        assert_eq!(output.stdout, format!("{}\0", args.join("\0")).as_bytes());
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+}

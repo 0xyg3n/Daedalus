@@ -196,6 +196,7 @@ fn terminal_ref(pane: &Value) -> Result<TerminalRef> {
 }
 #[derive(Debug, Clone)]
 struct ProcessEvidence {
+    display: Value,
     pid: String,
     start: String,
     argv: Vec<String>,
@@ -277,12 +278,17 @@ fn read_process(
         return Ok(None);
     };
     let (mut profile, mut home) = (None, None);
+    let (mut agent, mut model) = (None, None);
     for pair in raw_env.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         guard.entries(1)?;
         let Some(equal) = pair.iter().position(|b| *b == b'=') else {
             continue;
         };
-        if &pair[..equal] == tool.profile_variable.as_bytes() {
+        if &pair[..equal] == b"DAEDALUS_AGENT_PROFILE" {
+            agent = std::str::from_utf8(&pair[equal + 1..]).ok();
+        } else if harness == "claude" && &pair[..equal] == b"ANTHROPIC_MODEL" {
+            model = std::str::from_utf8(&pair[equal + 1..]).ok();
+        } else if &pair[..equal] == tool.profile_variable.as_bytes() {
             profile = Some(String::from_utf8_lossy(&pair[equal + 1..]).into_owned());
         } else if &pair[..equal] == b"HOME" {
             home = Some(String::from_utf8_lossy(&pair[equal + 1..]).into_owned());
@@ -305,7 +311,26 @@ fn read_process(
         return Err("Foreground process changed while reading metadata".into());
     }
     guard.check()?;
+    let launch = harnesses::conversation_argv(&argv, harness)
+        .and_then(|args| checkpoints::launch_model(args, harness));
+    let native = Path::new(&profile)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| *n != tool.default_profile);
+    let safe = |name: &&str| {
+        !name.is_empty()
+            && name.len() <= 80
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
+    };
+    let display = json!({
+        "agent":agent.filter(safe),
+        "profile":native.filter(safe).map(|name|name.trim_start_matches('.')),
+        "model":launch.or(model).filter(safe)
+    });
     Ok(Some(ProcessEvidence {
+        display,
         pid: pid.into(),
         start,
         argv,
@@ -490,6 +515,9 @@ fn enrich_sessions_guarded(
     metadata.check()?;
     if let Some(panes) = snapshot["panes"].as_array_mut() {
         for pane in panes {
+            if let Some(fields) = pane.as_object_mut() {
+                fields.remove("foreground_display");
+            }
             if pane["agent_session"]["source"] == "foreground" {
                 pane["agent_session"] = Value::Null;
             }
@@ -505,7 +533,10 @@ fn enrich_sessions_guarded(
     let mut enriched = 0;
     if let Some(panes) = snapshot["panes"].as_array_mut() {
         for pane in panes {
-            if terminals::reported_session(pane).is_some()
+            let needs_display = pane["label"].as_str().is_some_and(|s| {
+                s.contains(" · identity unassigned · ") || s.ends_with(" · model unreported")
+            });
+            if (terminals::reported_session(pane).is_some() && !needs_display)
                 || crate::adapters::pane_observations::conflicted(pane)
             {
                 continue;
@@ -525,13 +556,23 @@ fn enrich_sessions_guarded(
                 continue;
             }
             if let Some(sid) = terminals::reported_session(&actual) {
-                pane["agent_session"] = json!({"kind":"id","agent":harness,"value":sid});
-                enriched += 1;
-                continue;
+                if let Some(known) = terminals::reported_session(pane) {
+                    if known != sid {
+                        continue;
+                    }
+                } else {
+                    pane["agent_session"] = json!({"kind":"id","agent":harness,"value":sid});
+                    enriched += 1;
+                }
+                if !needs_display {
+                    continue;
+                }
             }
-            let discovered = foreground_session_id(adapter, &actual, harness, metadata);
+            let mut display = Value::Null;
+            let discovered =
+                foreground_session_id(adapter, &actual, harness, metadata, &mut display);
             metadata.check()?;
-            let Ok(Some(sid)) = discovered else {
+            let Ok(sid) = discovered else {
                 continue;
             };
             let Ok(again) = adapter.verify(&actual) else {
@@ -542,6 +583,18 @@ fn enrich_sessions_guarded(
             {
                 continue;
             }
+            let known = terminals::reported_session(pane);
+            if known.zip(sid.as_deref()).is_some_and(|(a, b)| a != b) {
+                continue;
+            }
+            let preserve = known.is_some();
+            if !display.is_null() {
+                pane["foreground_display"] = display;
+            }
+            if preserve {
+                continue;
+            }
+            let Some(sid) = sid else { continue };
             pane["agent"] = json!(harness);
             pane["agent_session"] =
                 json!({"kind":"id","agent":harness,"value":sid,"source":"foreground"});
@@ -554,17 +607,28 @@ fn enrich_sessions_guarded(
         .map_err(|error| error.to_string())
 }
 
+#[cfg(target_os = "linux")]
+mod live_metadata;
+
 #[cfg(unix)]
 fn foreground_session_id(
     adapter: &Terminals,
     pane: &Value,
     harness: &str,
     metadata: &mut MetadataGuard<'_>,
+    display: &mut Value,
 ) -> Result<Option<String>> {
     let Some(process) = foreground_guarded(adapter, pane, harness, metadata)? else {
         return Ok(None);
     };
     let sid = harnesses::launch_conversation(&process.argv).map(|(_, sid)| sid);
+    #[cfg(target_os = "linux")]
+    let sid = live_metadata::resolve(adapter, &process, harness, sid, metadata)?;
+    *display = process.display.clone();
+    #[cfg(target_os = "linux")]
+    if harness == "codex" && display["model"].is_null() {
+        display["default_model"] = json!(live_metadata::default_model(&process, metadata));
+    }
     check_process(adapter, &Some(process), harness, metadata)?;
     Ok(sid)
 }
@@ -617,6 +681,7 @@ fn structured_foreground_guarded(
             return Err("Foreground harness identity is ambiguous".into());
         }
         found = Some(ProcessEvidence {
+            display: Value::Null,
             pid: pid.to_string(),
             start,
             argv,
@@ -650,6 +715,7 @@ fn foreground_session_id(
     pane: &Value,
     harness: &str,
     metadata: &mut MetadataGuard<'_>,
+    display: &mut Value,
 ) -> Result<Option<String>> {
     let id = terminals::identity(pane)?;
     if id.backend != Backend::Herdr {
@@ -693,6 +759,17 @@ fn foreground_session_id(
     let Some(process) = after else {
         return Ok(None);
     };
+    *display = process.display;
+    if let Some(model) = harnesses::conversation_argv(&process.argv, harness)
+        .and_then(|args| checkpoints::launch_model(args, harness))
+        .filter(|m| {
+            m.len() <= 80
+                && m.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
+        })
+    {
+        *display = json!({"model":model});
+    }
     Ok(harnesses::launch_conversation(&process.argv).map(|(_, sid)| sid))
 }
 
@@ -1130,6 +1207,11 @@ impl SessionStore {
             None
         };
         let reported = if let Some(process) = &evidence {
+            // An ambiguous native registration must not fall back to a stale resume argument.
+            #[cfg(target_os = "linux")]
+            if reported.is_empty() && matches!(harness.as_str(), "codex" | "claude") {
+                live_metadata::resolve(adapter, process, &harness, None, metadata)?;
+            }
             checkpoints::resolve_sid_with_pi_parent(
                 harnesses::conversation_argv(&process.argv, &harness).unwrap_or(&process.argv),
                 &harness,
@@ -1409,6 +1491,26 @@ impl SessionStore {
         layouts::write_private(&path, captured.as_bytes())?;
         checkpoint.context_file = path.to_string_lossy().into_owned();
         checkpoint.validate()
+    }
+    pub(super) fn verify_live_fork(
+        &self,
+        adapter: &Terminals,
+        config: &ControlConfig,
+        environment: &BTreeMap<String, String>,
+        pane: &Value,
+        expected: &Checkpoint,
+    ) -> Result<()> {
+        let (current, frozen) = self.freeze_live_source(adapter, config, environment, pane, "")?;
+        if expected.sid.is_empty()
+            || current.sid != expected.sid
+            || current.harness != expected.harness
+            || current.profile != expected.profile
+            || current.cwd != expected.cwd
+            || frozen.get("_daedalus_handoff_process") != pane.get("_daedalus_handoff_process")
+        {
+            return Err("Fork source changed during confirmation. Select this agent again.".into());
+        }
+        Ok(())
     }
     pub fn capture_handoff(
         &self,
@@ -3126,6 +3228,62 @@ mod tests {
             "observation must not retarget hook authorization"
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_bound_history_ignores_neighbors_and_rejects_reuse_or_conflicts() {
+        use std::os::unix::fs::symlink;
+        let f = fixture();
+        let profile = f.dir.join("profile");
+        let pid = f.adapter.proc_root.join("42");
+        for name in ["fd", "fdinfo"] {
+            fs::create_dir_all(pid.join(name)).unwrap();
+        }
+        let id = "019a043e-1234-7000-8000-000000000001";
+        let other = "019a043e-1234-7000-8000-000000000002";
+        let root = profile.join("sessions/2026/01/01");
+        fs::create_dir_all(&root).unwrap();
+        let mut process = ProcessEvidence {
+            display: Value::Null,
+            pid: "42".into(),
+            start: "123".into(),
+            profile: profile.display().to_string(),
+            cwd: f.dir.display().to_string(),
+            argv: vec!["codex".into(), "resume".into(), "--last".into()],
+        };
+        let resolve = |p: &ProcessEvidence| {
+            live_metadata::resolve(
+                &f.adapter,
+                p,
+                &p.argv[0],
+                None,
+                &mut MetadataGuard::new(Default::default()).unwrap(),
+            )
+        };
+        for (fd, session, flags) in [("1", id, "0102002"), ("2", other, "0100000")] {
+            let path = root.join(format!("rollout-2026-01-01T10-00-00-{session}.jsonl"));
+            fs::write(&path, []).unwrap();
+            symlink(&path, pid.join("fd").join(fd)).unwrap();
+            fs::write(pid.join("fdinfo").join(fd), format!("flags:\t{flags}\n")).unwrap();
+        }
+        assert_eq!(resolve(&process).unwrap().as_deref(), Some(id));
+        process.argv[2] = other.into();
+        assert!(resolve(&process).is_err());
+        process.argv.truncate(1);
+        assert_eq!(resolve(&process).unwrap().as_deref(), Some(id));
+        fs::write(pid.join("fdinfo/2"), "flags:\t0102002\n").unwrap();
+        assert!(resolve(&process).is_err());
+        process.argv[0] = "claude".into();
+        let path = profile.join("sessions/42.json");
+        fs::write(
+            &path,
+            json!({"pid":42,"procStart":"123","sessionId":other,"cwd":process.cwd}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(resolve(&process).unwrap().as_deref(), Some(other));
+        process.start = "124".into();
+        assert!(resolve(&process).is_err());
+    }
     #[test]
     fn inventory_recovers_explicit_foreground_ids_and_drops_expired_evidence() {
         use std::os::unix::fs::symlink;
@@ -3813,12 +3971,17 @@ else:sys.exit(2)
         assert!(!f.store.directory.join("checkpoints").exists());
     }
     #[test]
-    fn handoff_rejects_conversation_or_harness_swapped_during_confirmation() {
+    fn handoff_and_fork_reject_conversation_or_harness_swapped_during_confirmation() {
         let f = fixture();
-        let checkpoint = f
+        let (checkpoint, frozen) = f
             .store
-            .live_source(&f.adapter, &f.config, &f.environment, &f.pane, "")
+            .freeze_live_source(&f.adapter, &f.config, &f.environment, &f.pane, "")
             .unwrap();
+        let verify = || {
+            f.store
+                .verify_live_fork(&f.adapter, &f.config, &f.environment, &frozen, &checkpoint)
+        };
+        verify().unwrap();
         for replacement in [
             json!({"agent":"codex","agent_session":{"agent":"codex","kind":"id","value":"different-session"}}),
             json!({"agent":"claude","agent_session":{"agent":"claude","kind":"id","value":"native-session"}}),
@@ -3836,6 +3999,7 @@ else:sys.exit(2)
                 .capture_handoff(&f.adapter, &f.pane, checkpoint.clone())
                 .unwrap_err();
             assert!(error.contains("Handoff harness changed"));
+            assert!(verify().is_err());
             assert!(!f.store.directory.join("checkpoints").exists());
         }
     }

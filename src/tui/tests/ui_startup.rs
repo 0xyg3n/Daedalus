@@ -1284,7 +1284,8 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
     .unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
     let payload = ui.directory.join("fork-destination.json");
-    fs::write(&payload,serde_json::to_vec(&serde_json::json!({"result":{"panes":[{"pane_id":"destination","terminal_id":"generation","workspace_id":"work","tab_id":"tab","title":"Fixture destination","cwd":ui.directory,"agent":"bash"}]}})).unwrap()).unwrap();
+    let pane = serde_json::json!({"pane_id":"destination","terminal_id":"generation","workspace_id":"work","tab_id":"tab","title":"Fixture destination","cwd":ui.directory,"agent":"codex","agent_session":{"agent":"codex","kind":"id","value":"12345678-abcd-4000-8000-123456789abc"}});
+    fs::write(&payload,serde_json::to_vec(&serde_json::json!({"result":{"panes":[pane],"pane":pane,"process_info":{"pane_id":"destination","foreground_processes":[]}}})).unwrap()).unwrap();
     let script = ui.directory.join("inert-fork-herdr");
     fs::write(
         &script,
@@ -1345,6 +1346,32 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
         checkpoints
     );
     assert!(!selected.join("sessions").exists());
+    // From a live pane, neither path should display a session ID input.
+    for (action, picker) in [
+        ("Fork this agent", "Native fork in codex"),
+        ("Switch harness", "Continue with"),
+    ] {
+        ui.master
+            .write_all(b"\x1b[<2;20;12M\x1b[<2;20;12m")
+            .unwrap();
+        ui.wait_text("Pane actions");
+        ui.master.write_all(action.as_bytes()).unwrap();
+        ui.wait_text(&format!("{action}_"));
+        ui.master.write_all(b"\r").unwrap();
+        ui.wait_text(picker);
+        ui.master.write_all(b"\r").unwrap();
+        if action == "Fork this agent" {
+            ui.wait_text("Fork with which license?");
+            ui.master.write_all(b"\r").unwrap();
+        }
+        ui.wait_text("Open a new pane below which terminal?");
+        ui.wait_text("Here");
+        ui.master.write_all(b"\r").unwrap();
+        ui.wait_text("NEW split pane");
+        ui.master.write_all(b"\x1b").unwrap();
+        ui.wait_text("Cancelled");
+        assert!(!directory.join("checkpoints").exists());
+    }
     ui.quit();
 }
 

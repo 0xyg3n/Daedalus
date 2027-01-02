@@ -301,6 +301,29 @@
       "quick": "f"
     },
     {
+      "id": "terminal.handoff",
+      "key": "handoff",
+      "page": 1,
+      "group": "Terminal actions",
+      "title": "Switch harness…",
+      "note": "Start a new session with a private excerpt from this pane. The original stays open.",
+      "icon": "fork",
+      "effects": [
+        "launch",
+        "confirm",
+        "target"
+      ],
+      "aliases": [
+        "switch agent",
+        "change harness",
+        "context handoff"
+      ],
+      "context": "Switch harness…",
+      "context_note": "Choose a tool and a new pane. Only a terminal excerpt carries over after confirmation.",
+      "listed": false,
+      "quick": ""
+    },
+    {
       "id": "terminal.duplicate",
       "key": "duplicate",
       "page": 1,
@@ -1363,6 +1386,7 @@
     "checkpoint.save-open",
     "checkpoint.open-here",
     "terminal.fork",
+    "terminal.handoff",
     "terminal.duplicate",
     "terminal.views",
     "terminal.pin",

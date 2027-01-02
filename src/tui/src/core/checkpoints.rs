@@ -242,10 +242,11 @@ pub(crate) fn removals_observed(
 // Resume options may precede the positional session ID. Do not mistake a
 // model/profile value or an initial prompt selected with --last for that ID.
 struct CodexLaunch<'a> {
+    model: Option<&'a str>,
     sid: Option<&'a str>,
     forking: bool,
 }
-fn canonical_uuid(value: &str) -> bool {
+pub(crate) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(index, byte)| {
             if matches!(index, 8 | 13 | 18 | 23) {
@@ -260,9 +261,11 @@ fn canonical_uuid(value: &str) -> bool {
 fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
     let mut args = argv.iter().skip(1);
     let mut mode = None;
+    let mut model = None;
     while let Some(arg) = args.next() {
         if arg == "--" {
             return Some(CodexLaunch {
+                model,
                 sid: args
                     .next()
                     .filter(|value| mode.is_some() && canonical_uuid(value))
@@ -283,6 +286,7 @@ fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
         match flag {
             "--last" if mode.is_some() && inline.is_none() => {
                 return Some(CodexLaunch {
+                    model,
                     sid: None,
                     forking: mode == Some(true),
                 });
@@ -306,6 +310,9 @@ fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
             | "--local-provider"
             | "--add-dir" => {
                 let value = inline.or_else(|| args.next().map(String::as_str))?;
+                if matches!(flag, "-m" | "--model") {
+                    model = Some(value.trim_start_matches('='));
+                }
                 if value.is_empty() {
                     return None;
                 }
@@ -327,6 +334,7 @@ fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
                 // The already identified resume command cannot become a fork.
                 // Keep native evidence usable without guessing this option's value.
                 return (mode == Some(false)).then_some(CodexLaunch {
+                    model,
                     sid: None,
                     forking: false,
                 });
@@ -334,6 +342,7 @@ fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
             "resume" | "fork" if mode.is_none() => mode = Some(flag == "fork"),
             value => {
                 return Some(CodexLaunch {
+                    model,
                     sid: (mode.is_some() && canonical_uuid(value)).then_some(value),
                     forking: mode == Some(true),
                 });
@@ -341,11 +350,19 @@ fn codex_launch(argv: &[String]) -> Option<CodexLaunch<'_>> {
         }
     }
     Some(CodexLaunch {
+        model,
         sid: None,
         forking: mode == Some(true),
     })
 }
 
+pub(crate) fn launch_model<'a>(argv: &'a [String], harness: &str) -> Option<&'a str> {
+    match harness {
+        "codex" => codex_launch(argv)?.model,
+        "claude" => super::session_args::parse(argv, harness).ok()??.model,
+        _ => None,
+    }
+}
 fn hermes_native_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     matches!(bytes.len(), 22 | 24 | 28)

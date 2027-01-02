@@ -5,6 +5,7 @@ use super::layouts::Result;
 
 #[derive(Default)]
 pub(super) struct Launch<'a> {
+    pub model: Option<&'a str>,
     pub resume: Option<&'a str>,
     pub created: Option<&'a str>,
     pub forking: bool,
@@ -453,6 +454,7 @@ pub(super) fn parse<'a>(argv: &'a [String], harness: &str) -> Result<Option<Laun
                         assign(&mut launch.resume, Some(value))?;
                         resuming = true;
                     }
+                    Kind::Value if matches!(name, "--model" | "-m") => launch.model = Some(value),
                     Kind::Created => assign(&mut launch.created, Some(value))?,
                     _ => (),
                 }

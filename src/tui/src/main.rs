@@ -151,6 +151,28 @@ fn initial_snapshot() -> Snapshot {
 
 fn main() -> io::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Herdr owns the PTY and its socket. Preserve the native CLI wire format,
+    // inherited session and exit status, without starting UI discovery.
+    let command = match args.as_slice() {
+        [flag, _, command, ..] if flag == "--session" => Some(command.as_str()),
+        [flag, command, ..] if flag.starts_with("--session=") => Some(command.as_str()),
+        _ => args.first().map(String::as_str),
+    };
+    if matches!(command, Some("pane" | "api")) {
+        let binary = daedalus_tui::adapters::terminals::Terminals::default().herdr;
+        if binary.canonicalize().ok().as_ref() == Some(&std::env::current_exe()?) {
+            return Err(io::Error::other("Herdr binary points back to Daedalus"));
+        }
+        let mut child = std::process::Command::new(binary);
+        child.args(&args);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            return Err(child.exec());
+        }
+        #[cfg(windows)]
+        std::process::exit(child.status()?.code().unwrap_or(1));
+    }
     if args.first().is_some_and(|a| a == "orchestrate") {
         return daedalus_tui::app::orchestration::run(&args[1..], &mut io::stdout())
             .map_err(io::Error::other);
@@ -396,7 +418,7 @@ fn main() -> io::Result<()> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F10 Desk, n new workspace, + new tab in Desk, --restore-view starts the previous layout. F2 actions, F11 fullscreen, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch Desk / Tree; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
+            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, pane, api, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F10 Desk, n new workspace, + new tab in Desk, --restore-view starts the previous layout. F2 actions, F11 fullscreen, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch Desk / Tree; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -1552,7 +1574,8 @@ fn prefix_command(ui: &mut Ui, key: KeyEvent) -> Step {
 fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
     // A habitual Ctrl+C immediately after a mouse copy must neither exit
     // the UI nor interrupt the running application or copy a newer frame.
-    if std::mem::take(&mut ui.selection_copied)
+    if ui.context.is_none()
+        && std::mem::take(&mut ui.selection_copied)
         && ui.selection.take().is_some()
         && clipboard::copy_key(key)
     {
@@ -6428,7 +6451,7 @@ mod cli_tests {
         let expected_nodes = frame["tree"].as_array().unwrap().len();
         let snapshot: Snapshot = serde_json::from_value(frame).unwrap();
         assert_eq!(snapshot.sections.len(), 11);
-        assert_eq!(snapshot.terminal_actions.len(), 21);
+        assert_eq!(snapshot.terminal_actions.len(), 22);
         assert_eq!(snapshot.tree.len(), expected_nodes);
         assert!(expected_nodes > 0);
         assert!(!snapshot.catalog.is_empty());
