@@ -616,6 +616,27 @@ impl WorkspaceRequest {
             Self::Organize {
                 pane,
                 operation,
+                label: _,
+                tool,
+            } if operation.starts_with("split-") => {
+                let position = match (pane["backend"].as_str(), operation.as_str()) {
+                    (Some("native"), _) => "auto-tiled in the workspace of",
+                    (_, "split-right") => "right of",
+                    (_, "split-left") => "left of",
+                    (_, "split-above") => "above",
+                    (_, "split-below") => "below",
+                    _ => return format!("Unsupported split {operation}"),
+                };
+                format!(
+                    "Open {} in a NEW pane {position} {} · {}.",
+                    super::permissions::label(tool),
+                    super::session_menu::place(pane),
+                    pane["pane_id"].as_str().unwrap_or("")
+                )
+            }
+            Self::Organize {
+                pane,
+                operation,
                 label,
                 tool,
             } => format!(

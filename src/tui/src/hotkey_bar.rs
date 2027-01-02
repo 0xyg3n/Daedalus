@@ -235,9 +235,9 @@ fn buttons(ui: &Ui) -> Vec<Button> {
             if ui.view == View::Tree {
                 rows.push(b(
                     "F4",
-                    "Open Tetris",
+                    "Open Desk",
                     "map",
-                    "Open Tetris for the selected workspace, tab or pane; double-click also opens it.",
+                    "Open Desk for the selected workspace, tab or pane; double-click also opens it.",
                 ));
             }
             rows.push(b(
@@ -324,7 +324,7 @@ fn buttons(ui: &Ui) -> Vec<Button> {
                     "Choose a folder, backend and initial shell or tool for a new workspace.",
                 ));
             }
-            if ui.view == View::Map && ui.embed.is_none() {
+            if matches!(ui.view, View::Map | View::Desk) && ui.embed.is_none() {
                 rows.push(b(
                     "Esc",
                     "Tree",

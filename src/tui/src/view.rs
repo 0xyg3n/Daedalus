@@ -13,6 +13,7 @@ pub(crate) mod desk;
 mod details;
 mod dialogs;
 mod overview;
+pub(crate) mod placement;
 use crate::backdrop::{self, Look};
 use crate::embed::{Mode, Phase};
 use crate::model::{

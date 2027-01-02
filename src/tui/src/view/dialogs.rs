@@ -355,6 +355,9 @@ fn option_line(
 }
 
 pub(super) fn dialog(f: &mut Frame, area: Rect, ui: &mut Ui) {
+    if super::placement::draw(f, area, ui) {
+        return;
+    }
     let theme = ui.theme;
     let Some(dialog) = ui.dialog.as_mut() else {
         return;

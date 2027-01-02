@@ -115,16 +115,6 @@ fn groups(ui: &Ui, tiles: &[TileRow]) -> Vec<Vec<usize>> {
     }
     groups
 }
-pub fn can_compare(ui: &Ui) -> bool {
-    let mut groups = std::collections::HashSet::new();
-    ui.tiles()
-        .iter()
-        .filter_map(|r| r.source.and_then(|i| ui.snapshot.tree.get(i)))
-        .any(|n| {
-            groups.insert(n.parent.as_str());
-            groups.len() > 1
-        })
-}
 fn native_tree(layout: &Layout, ids: &[String]) -> Option<Tiling> {
     if layout.panes.len() != ids.len() || !layout.panes.iter().all(|p| ids.contains(&p.id)) {
         return None;
@@ -199,6 +189,7 @@ pub fn choose(ui: &mut Ui, id: &str) {
     ui.select_tile(index);
     load(ui, &key);
 }
+#[cfg(test)]
 pub fn arrangement(ui: &mut Ui, mode: &str) {
     let tiles = ui.tiles();
     let Some(selected) = ui.selected_terminal() else {

@@ -57,7 +57,7 @@ pub fn saved(ui: &mut Ui, node: &str, size: (u16, u16)) -> bool {
 pub fn settling(ui: &Ui) -> bool {
     ui.view == View::Desk
         && ui.desk_switched.is_some_and(|at| {
-            at.elapsed() < Duration::from_millis(ui.settings.preview_settle_ms.min(250))
+            at.elapsed() < Duration::from_millis(ui.settings.preview_settle_ms.min(120))
         })
         && ui.preview_targets.iter().all(|node| {
             ui.desk_frames.contains_key(node)

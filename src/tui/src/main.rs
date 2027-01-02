@@ -418,7 +418,7 @@ fn main() -> io::Result<()> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, pane, api, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F10 Desk, n new workspace, + new tab in Desk, --restore-view starts the previous layout. F2 actions, F11 fullscreen, F4 Tetris, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch Desk / Tree; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
+            "Daedalus {} terminal control interface\nUsage: daedalus [tui|popup|setup] [--demo] [--config-dir PATH] [--version]\n\nCommands: tui, popup, herdr, pane, api, setup, shell, bash, claude, grok, codex, identity, access, tmux-profile, terminal-native, agent, inventory, workspace-usage, terminal, checkpoint, orchestrate, route, job, hook, goal, telegram, memory, gateway, dashboard, history, config, diagnostics, agent-identity, update.\nUse COMMAND --help for its options.\nRemote: daedalus tui --remote SSH_ALIAS --remote-config-dir /absolute/remote/state [--remote-bin /path/to/daedalus].\nConfigure SSH authentication and the remote instance first; the header identifies its host.\n\nTab or 0-9: sections; Ctrl+P: commands; /: search; ?: key bar; q: exit.\nWorkspaces: F10 Desk, n new workspace, + new tab in Desk, --restore-view starts the previous layout. F2 actions, F11 fullscreen, F4 open in Desk, F5 checkpoint, F6 Git review, F7 agent tasks; [ and ] switch Desk / Tree / Cube; o orders by activity;\na attaches; w watches.\nInside an attached terminal, Ctrl+] then D detaches; the terminal keeps running.\nNO_COLOR=1 removes color; DAEDALUS_REDUCED_MOTION=1 stops animation;\nDAEDALUS_ICONS=ascii uses plain characters; DAEDALUS_BACKDROP=0 hides the background\nlight and artwork; DAEDALUS_SPLASH=0 skips the start-up splash;\nDAEDALUS_GRAPHICS=0 keeps artwork to text cells, =kitty always asks for pictures;\nDAEDALUS_SCREENSAVER=SECONDS sets the idle time before the screensaver (0: never); s toggles it.",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -846,7 +846,24 @@ fn main() -> io::Result<()> {
                         if shortcuts::mouse(&mut ui, mouse) {
                             Step::Continue
                         } else if ui.dialog.is_some() {
-                            dialog_mouse(&mut ui, mouse);
+                            if mouse.kind == MouseEventKind::Down(event::MouseButton::Left)
+                                && ui.binding_search.is_none()
+                                && ui
+                                    .dialog
+                                    .as_ref()
+                                    .and_then(|d| d.location_review)
+                                    .is_some_and(|r| r.contains((mouse.column, mouse.row).into()))
+                                && let Some(dialog) = ui.dialog.take()
+                            {
+                                suspended |= dialog_key(
+                                    &mut ui,
+                                    dialog,
+                                    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+                                    &mut host,
+                                )?;
+                            } else {
+                                dialog_mouse(&mut ui, mouse);
+                            }
                             Step::Continue
                         } else {
                             mouse_event(&mut ui, mouse)
@@ -971,7 +988,7 @@ fn next_preview_batch(ui: &mut Ui) -> Value {
     } else {
         0
     };
-    json!({"op":"previews","desk":ui.view==View::Desk,"history":offset>0,"nodes":nodes,"rows":ui.preview_rows.saturating_add(offset).min(200)})
+    json!({"op":"previews","desk":ui.view == View::Desk,"history":offset>0,"nodes":nodes,"rows":ui.preview_rows.saturating_add(offset).min(200)})
 }
 
 fn previews_due(ui: &Ui) -> bool {
@@ -1094,8 +1111,8 @@ fn apply_state(ui: &mut Ui, mut state: Snapshot) {
     }
     if ui.popup_start && !ui.snapshot.tree.is_empty() {
         ui.popup_start = false;
-        ui.view = View::Map;
-        ui.previous = View::Map;
+        ui.view = View::Desk;
+        ui.previous = View::Desk;
         let pane = std::env::var("HERDR_ACTIVE_PANE_ID").unwrap_or_default();
         let session = std::env::var("HERDR_SESSION").unwrap_or_default();
         let matching: Vec<_> = ui
@@ -1316,6 +1333,25 @@ fn dialog_key(ui: &mut Ui, mut dialog: Dialog, key: KeyEvent, host: &mut Host) -
     }
     let mut reply = None;
     match key.code {
+        KeyCode::Up | KeyCode::Down if !dialog.locations.is_empty() => {
+            dialog.move_location(if key.code == KeyCode::Up { -1 } else { 1 });
+        }
+        KeyCode::Left | KeyCode::Right | KeyCode::Tab if !dialog.locations.is_empty() => {
+            if let Some((_, n, _)) = dialog.location(dialog.selected) {
+                let choices: Vec<_> = ["below", "right", "window"]
+                    .iter()
+                    .filter_map(|dir| dialog.location_index(n, dir))
+                    .collect();
+                if let Some(i) = choices.iter().position(|&i| i == dialog.selected) {
+                    let step = if key.code == KeyCode::Left {
+                        choices.len() - 1
+                    } else {
+                        1
+                    };
+                    dialog.selected = choices[(i + step) % choices.len()];
+                }
+            }
+        }
         KeyCode::Esc => reply = Some(Value::Null),
         KeyCode::Enter => {
             reply = Some(match dialog.mode.as_str() {
@@ -1431,6 +1467,13 @@ fn dialog_mouse(ui: &mut Ui, mouse: MouseEvent) {
                 dialog.selected = *selected;
                 dialog.moved = Some(Instant::now());
             }
+        }
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if !dialog.locations.is_empty() => {
+            dialog.move_location(if mouse.kind == MouseEventKind::ScrollDown {
+                1
+            } else {
+                -1
+            });
         }
         MouseEventKind::ScrollDown if dialog.mode == "choose" => {
             dialog.selected = dialog
@@ -1605,7 +1648,7 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
         && key.code == KeyCode::Enter
         && key.modifiers.contains(KeyModifiers::CONTROL)
     {
-        return switch_view(ui, View::Map);
+        return open_selected_desk(ui);
     }
     // Function keys are reserved by Daedalus in every view, including attached input.
     if ui.dialog.is_none() && ui.options.is_none() && ui.binding_search.is_none() && !ui.searching {
@@ -1623,7 +1666,7 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
                         ui.reveal(&selected);
                     }
                 }
-                return switch_view(ui, View::Map);
+                return open_selected_desk(ui);
             }
             KeyCode::F(10) => {
                 if ui.page != WORKSPACES {
@@ -1896,7 +1939,9 @@ fn key_event(ui: &mut Ui, key: KeyEvent) -> Step {
             close_focus(ui);
             return Step::Continue;
         }
-        KeyCode::Esc if workspaces && ui.view == View::Map && ui.filter.is_empty() => {
+        KeyCode::Esc
+            if workspaces && matches!(ui.view, View::Desk | View::Map) && ui.filter.is_empty() =>
+        {
             return switch_view(ui, View::Tree);
         }
         KeyCode::Esc => {
@@ -2115,10 +2160,11 @@ fn workspace_key(ui: &mut Ui, key: KeyEvent) -> Option<Step> {
             ));
         }
         KeyCode::Char('[' | ']') if plain => {
-            let target = if ui.view == View::Desk {
-                View::Tree
-            } else {
-                View::Desk
+            let target = match (ui.view, key.code) {
+                (View::Tree, KeyCode::Char(']')) | (View::Cube, KeyCode::Char('[')) => View::Desk,
+                (View::Desk, KeyCode::Char('[')) | (View::Cube, KeyCode::Char(']')) => View::Tree,
+                (View::Tree, _) | (View::Desk, _) => View::Cube,
+                _ => View::Desk,
             };
             return Some(switch_view(ui, target));
         }
@@ -2361,7 +2407,7 @@ fn toggle_zoom(ui: &mut Ui) {
     };
 }
 
-fn open_map_scope(ui: &mut Ui, scope: &str) -> Step {
+fn open_desk_scope(ui: &mut Ui, scope: &str) -> Step {
     let Some(pane) = ui.terminal_in_scope(scope) else {
         ui.status="This branch has no available pane. Refresh or select a live pane; no other workspace was opened.".into();
         ui.status_error = true;
@@ -2376,27 +2422,30 @@ fn open_map_scope(ui: &mut Ui, scope: &str) -> Step {
     ui.working_only = false;
     ui.fullscreen_from = None;
     ui.zoomed = false;
-    ui.set_view(View::Map);
-    map::choose(ui, &pane);
+    ui.set_view(View::Desk);
+    ui.reveal(&pane);
     ui.last_preview = None;
-    ui.status = "Tetris opened for the selected branch · Esc returns to Tree".into();
+    ui.status = "Desk opened for the selected branch · Esc returns to Tree".into();
     ui.status_error = false;
     ui.sizes_changed = Some(Instant::now());
     Step::Continue
 }
-fn switch_view(ui: &mut Ui, target: View) -> Step {
-    if target == View::Map && ui.view == View::Tree {
+fn open_selected_desk(ui: &mut Ui) -> Step {
+    if ui.view == View::Tree {
         let Some(scope) = ui
             .selected_row()
             .filter(|r| r.kind == Kind::Node)
             .map(|r| r.id)
         else {
-            ui.status = "Select a workspace, tab or pane, then press F4 to open its Tetris.".into();
+            ui.status = "Select a workspace, tab or pane, then press F4 to open it in Desk.".into();
             ui.status_error = true;
             return Step::Continue;
         };
-        return open_map_scope(ui, &scope);
+        return open_desk_scope(ui, &scope);
     }
+    switch_view(ui, View::Desk)
+}
+fn switch_view(ui: &mut Ui, target: View) -> Step {
     if target != ui.view {
         ui.detach_inline();
     }
@@ -3000,7 +3049,7 @@ fn mouse_event(ui: &mut Ui, mouse: MouseEvent) -> Step {
                 });
                 ui.tree_clicked = Some((id, Instant::now()));
                 if twice {
-                    return switch_view(ui, View::Map);
+                    return open_selected_desk(ui);
                 }
             } else if let Some(&(_, row)) = ui.list_hits.iter().find(|(r, _)| r.contains(p)) {
                 ui.select(row, true);
@@ -3860,6 +3909,147 @@ mod cli_tests {
     }
 
     #[test]
+    fn desk_has_fitted_live_screens_without_polling_and_restores_cached_frames_on_return() {
+        let mut ui = scope_tree();
+        ui.snapshot.demo = false;
+        ui.set_view(View::Desk);
+        ui.reveal("pane-a");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        let draw =
+            |ui: &mut Ui, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
+                terminal.draw(|f| view::draw(f, ui)).unwrap();
+                desk_observers::prune(ui);
+                terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+            };
+        let id = "pane-a";
+        let identity = daedalus_tui::core::identity::TerminalId {
+            backend: daedalus_tui::core::identity::Backend::Herdr,
+            endpoint: "fixture".into(),
+            pane: id.into(),
+            generation: "term_fixture".into(),
+        };
+        ui.snapshot.tree[2].terminal_key = serde_json::to_string(&identity).unwrap();
+        draw(&mut ui, &mut terminal);
+        assert!(previews_due(&ui));
+        assert_eq!(next_preview_batch(&mut ui)["desk"], true);
+        let size = ui.desk_sizes[id];
+        let plan = Plan {
+            adapter: "herdr-session".into(),
+            mode: "observe".into(),
+            node: id.into(),
+            argv: idle_stream_argv(),
+            ..Default::default()
+        };
+        let mut observer = Embed::start(plan, size.0, size.1).unwrap();
+        observer.preview_access =
+            Some(daedalus_tui::app::pane_access::PreviewAccess::new(&identity).unwrap());
+        ui.previews.insert(id.into(), Preview::new("CAPTURED", ""));
+        ui.observers.insert(id.into(), observer);
+        let initial = draw(&mut ui, &mut terminal);
+        assert!(initial.contains("CAPTURED") && !initial.contains("Reading screen"));
+        let stream = ui.observers.get_mut(id).unwrap();
+        stream.phase = embed::Phase::Live;
+        stream.parser.process(b"FITTED");
+        assert!(draw(&mut ui, &mut terminal).contains("FITTED"));
+        assert!(!previews_due(&ui));
+        ui.reveal("pane-b");
+        draw(&mut ui, &mut terminal);
+        assert!(ui.observers.is_empty() && ui.desk_frames.contains_key(id));
+        assert!(previews_due(&ui));
+        ui.reveal(id);
+        let returned = draw(&mut ui, &mut terminal);
+        assert!(returned.contains("FITTED") && !returned.contains("Reading screen"));
+        assert!(desk_observers::settling(&ui));
+        ui.snapshot.tree[2].terminal_key = "replacement".into();
+        assert!(!draw(&mut ui, &mut terminal).contains("FITTED"));
+    }
+    #[test]
+    fn placement_map_and_direction_buttons_use_exact_live_keys() {
+        use crate::model::{Layout, LayoutPane};
+        let mut ui = scope_tree();
+        ui.snapshot.tree[5].parent = "tab-a".into();
+        ui.snapshot.tree[2].terminal_key = "first".into();
+        ui.snapshot.tree[5].terminal_key = "second".into();
+        ui.snapshot.tree[1].layout = Some(Layout {
+            width: 100,
+            height: 32,
+            panes: vec![
+                LayoutPane {
+                    id: "pane-a".into(),
+                    w: 49,
+                    h: 32,
+                    ..Default::default()
+                },
+                LayoutPane {
+                    id: "pane-b".into(),
+                    x: 50,
+                    w: 50,
+                    h: 32,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        ui.dialog = Some(Dialog::from(
+            json!({"mode":"choose","title":"Choose pane location",
+            "locations":[{"key":"first","id":"a","place":"One","title":"Same","here":true,"native":false},
+                {"key":"second","id":"b","place":"One","title":"Same","here":false,"native":false}],
+            "options":[["0","A",""],["right:0","A",""],["1","B",""],["right:1","B",""]]}),
+        ));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 32)).unwrap();
+        let click = |ui: &mut Ui, rect: ratatui::layout::Rect| {
+            dialog_mouse(
+                ui,
+                MouseEvent {
+                    kind: MouseEventKind::Down(event::MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            )
+        };
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        let cell = ui
+            .dialog_hits
+            .iter()
+            .find(|(r, i)| *i == 2 && r.height > 2)
+            .unwrap()
+            .0;
+        click(&mut ui, cell);
+        assert_eq!(ui.dialog.as_ref().unwrap().selected, 2);
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        let button = ui
+            .dialog_hits
+            .iter()
+            .find(|(r, i)| *i == 3 && r.height == 1)
+            .unwrap()
+            .0;
+        click(&mut ui, button);
+        assert_eq!(ui.dialog.as_ref().unwrap().selected, 3);
+        terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
+        let content = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(
+            content.contains("Right") && content.contains("+ NEW") && content.contains("Review")
+        );
+        assert!(ui.dialog.as_ref().unwrap().location_review.is_some());
+        ui.dialog.as_mut().unwrap().move_location(-1);
+        assert_eq!(ui.dialog.as_ref().unwrap().selected, 1);
+    }
+    #[test]
     fn desk_renders_two_independent_live_screens_and_releases_hidden_observers() {
         let mut ui = scope_tree();
         ui.snapshot.demo = false;
@@ -4094,6 +4284,7 @@ mod cli_tests {
     #[test]
     fn desk_plus_buttons_target_the_displayed_workspace_and_pane() {
         let mut ui = scope_tree();
+        ui.snapshot.tree[5].agent = true;
         ui.set_view(View::Desk);
         ui.reveal("pane-b");
         let mut terminal =
@@ -4107,7 +4298,12 @@ mod cli_tests {
             row: r.y,
             modifiers: KeyModifiers::NONE,
         };
-        for action in ["project.home-shell", "terminal.new-tab"] {
+        assert!(ui.view_hits.iter().any(|(_, v)| *v == View::Cube));
+        for action in [
+            "project.home-shell",
+            "terminal.new-tab",
+            "terminal.quick-fork",
+        ] {
             let rect = ui.quick_hits.iter().find(|(_, id)| id == action).unwrap().0;
             let Step::Send(req) = mouse_event(&mut ui, click(rect, event::MouseButton::Left))
             else {
@@ -4164,7 +4360,7 @@ mod cli_tests {
             ui.pinned_only = true;
             ui.collapsed.insert("workspace-b".into());
             assert!(matches!(key_event(&mut ui, key), Step::Continue));
-            assert_eq!(ui.view, View::Map);
+            assert_eq!(ui.view, View::Desk);
             assert_eq!(ui.selected_terminal().as_deref(), Some("pane-b"));
             assert!(!ui.pinned_only);
             assert!(matches!(
@@ -4200,7 +4396,7 @@ mod cli_tests {
         };
         mouse_event(&mut ui, click);
         mouse_event(&mut ui, click);
-        assert_eq!(ui.view, View::Map);
+        assert_eq!(ui.view, View::Desk);
         assert_eq!(ui.selected_terminal().as_deref(), Some("pane-b"));
         assert!(ui.tree_hits.is_empty());
     }
@@ -4232,7 +4428,7 @@ mod cli_tests {
         ui.context = None;
         let result = hotkey_bar::activate(&mut ui, "map");
         assert!(matches!(result, Step::Continue));
-        assert_eq!(ui.view, View::Map);
+        assert_eq!(ui.view, View::Desk);
         assert_eq!(ui.selected_terminal().as_deref(), Some("pane-b"));
         let Step::Send(request) = hotkey_bar::activate(&mut ui, "checkpoint") else {
             panic!("checkpoint request")
@@ -4270,7 +4466,8 @@ mod cli_tests {
     #[test]
     fn map_toolbar_routes_shell_actions_to_its_half_and_returns_to_tree() {
         let mut ui = scope_tree();
-        open_map_scope(&mut ui, "workspace-b");
+        ui.set_view(View::Map);
+        map::choose(&mut ui, "pane-b");
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 44)).unwrap();
         terminal.draw(|f| view::draw(f, &mut ui)).unwrap();
@@ -5701,6 +5898,8 @@ mod cli_tests {
         assert!(press(&mut ui, KeyCode::Char('[')).is_none());
         assert_eq!(ui.view, View::Desk);
         assert!(press(&mut ui, KeyCode::Char(']')).is_none());
+        assert_eq!(ui.view, View::Cube);
+        assert!(press(&mut ui, KeyCode::Char(']')).is_none());
         assert_eq!(ui.view, View::Tree);
     }
     #[test]
@@ -6249,6 +6448,9 @@ mod cli_tests {
         assert_eq!(ui.view, View::Desk);
         assert_eq!(view_state(&ui)["mode"], "tree");
         press(&mut ui, KeyCode::Char(']'));
+        assert_eq!(ui.view, View::Cube);
+        assert_eq!(view_state(&ui)["mode"], "cube");
+        press(&mut ui, KeyCode::Char(']'));
         assert_eq!(ui.view, View::Tree);
         assert!(ui.sizes_changed.is_some());
     }
@@ -6451,7 +6653,7 @@ mod cli_tests {
         let expected_nodes = frame["tree"].as_array().unwrap().len();
         let snapshot: Snapshot = serde_json::from_value(frame).unwrap();
         assert_eq!(snapshot.sections.len(), 11);
-        assert_eq!(snapshot.terminal_actions.len(), 22);
+        assert_eq!(snapshot.terminal_actions.len(), 23);
         assert_eq!(snapshot.tree.len(), expected_nodes);
         assert!(expected_nodes > 0);
         assert!(!snapshot.catalog.is_empty());
