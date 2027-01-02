@@ -1046,7 +1046,7 @@ fn user_home() -> Option<PathBuf> {
     home.map(PathBuf::from)
         .filter(|p| p.is_absolute() && p.is_dir())
 }
-fn default_herdr_binary() -> PathBuf {
+pub fn default_herdr_binary() -> PathBuf {
     if let Some(binary) = std::env::var_os("DAEDALUS_HERDR_BIN")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && executable_file(p))

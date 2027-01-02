@@ -119,3 +119,5 @@ pub mod native_client;
 mod herdr_attaches;
 pub mod pane_access;
 pub mod quick_launch;
+
+pub mod launch_profiles;

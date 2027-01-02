@@ -54,6 +54,9 @@ impl Default for Observations {
 }
 
 pub trait Source {
+    fn launch_catalog(&self) -> Result<super::launch_profiles::Catalog> {
+        Ok(Default::default())
+    }
     fn project(
         &mut self,
         _config: &ControlConfig,
@@ -1673,6 +1676,9 @@ impl NativeSource {
     }
 }
 impl Source for NativeSource {
+    fn launch_catalog(&self) -> Result<super::launch_profiles::Catalog> {
+        super::launch_profiles::Catalog::load(&self.directory)
+    }
     fn project(
         &mut self,
         config: &ControlConfig,
@@ -2483,7 +2489,7 @@ impl Source for NativeSource {
             Request::HookSwitch { .. } | Request::ReleaseGoal { .. } => {
                 Some(AuditAction::Configure)
             }
-            Request::Workspace(_) => Some(AuditAction::Workspace),
+            Request::Workspace(_) | Request::ProfiledWorkspace(..) => Some(AuditAction::Workspace),
             Request::Native(_) => Some(AuditAction::NativeAttach),
             Request::Configure { .. } => Some(AuditAction::Configure),
             Request::Save { .. } => Some(AuditAction::CheckpointSave),
@@ -2655,6 +2661,15 @@ impl Source for NativeSource {
                         super::dialog_text::format(&value).map_err(|_| "Cannot format report")?,
                     ))
                 }
+                Request::ProfiledWorkspace(request, choice) => {
+                    Ok(Answer::Receipt(request.apply_profile(
+                        &self.terminals,
+                        config,
+                        &environment,
+                        &self.directory,
+                        &choice,
+                    )?))
+                }
                 Request::Workspace(request) => Ok(Answer::Receipt(request.apply(
                     &self.terminals,
                     config,
@@ -2701,13 +2716,22 @@ impl Source for NativeSource {
                         .into(),
                 ))
                 }
-                Request::Live { pane, sid } => {
+                Request::HandoffTargets => Ok(Answer::HandoffTargets(
+                    harnesses::tools()
+                        .filter(|tool| {
+                            harnesses::supports_handoff(tool.id)
+                                && harnesses::executable(tool, &environment).is_some()
+                        })
+                        .map(|tool| tool.id)
+                        .collect(),
+                )),
+                Request::Live(pane) => {
                     let (checkpoint, source) = store.freeze_live_source(
                         &self.terminals,
                         config,
                         &environment,
                         &pane,
-                        &sid,
+                        "",
                     )?;
                     Ok(Answer::Live { checkpoint, source })
                 }
@@ -2746,6 +2770,7 @@ impl Source for NativeSource {
                     )?))
                 }
                 Request::Launch {
+                    profile,
                     mut checkpoint,
                     key,
                     operation,
@@ -2755,6 +2780,17 @@ impl Source for NativeSource {
                     placement,
                     license,
                 } => {
+                    if operation == crate::core::checkpoints::Operation::NativeFork
+                        && let Some(pane) = source.as_ref()
+                    {
+                        store.verify_live_fork(
+                            &self.terminals,
+                            config,
+                            &environment,
+                            pane,
+                            &checkpoint,
+                        )?;
+                    }
                     if operation == crate::core::checkpoints::Operation::Handoff
                         && checkpoint.context_file.is_empty()
                     {
@@ -2775,7 +2811,8 @@ impl Source for NativeSource {
                         config,
                         &environment,
                     )?;
-                    if license.is_none() {
+                    profile.apply(&self.directory, &target.harness, &mut prepared.launch)?;
+                    if license.is_none() && profile.preset.is_none() {
                         super::gateway::wrap(
                             &self.directory,
                             &target.harness,
@@ -3699,7 +3736,7 @@ mod tests {
         assert_eq!(first["version"], 2);
         assert_eq!(first["kind"], "state");
         assert_eq!(first["sections"].as_array().unwrap().len(), 11);
-        assert_eq!(first["terminal_actions"].as_array().unwrap().len(), 21);
+        assert_eq!(first["terminal_actions"].as_array().unwrap().len(), 22);
         assert_eq!(first["terminals"], 1);
         assert!(first["catalog"].as_array().unwrap().len() > 42);
         assert_eq!(first["workspace"]["apply"]["mode"], "tree");
@@ -3920,7 +3957,7 @@ mod tests {
     #[test]
     fn unavailable_actions_are_marked_without_removing_menu_entries() {
         let frame = backend().refresh().unwrap();
-        assert_eq!(frame["terminal_actions"].as_array().unwrap().len(), 21);
+        assert_eq!(frame["terminal_actions"].as_array().unwrap().len(), 22);
         assert!(
             frame["terminal_actions"]
                 .as_array()

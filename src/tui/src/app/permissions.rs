@@ -88,7 +88,7 @@ pub fn apply(selection: &str, args: &mut Vec<String>) -> Result<(), String> {
         ("claude", "supervised") => &["--permission-mode", "default"],
         ("claude", "edits") => &["--permission-mode", "acceptEdits"],
         ("claude", "auto") => &["--permission-mode", "auto"],
-        ("claude", "full") => &["--permission-mode", "bypassPermissions"],
+        ("claude", "full") => &["--dangerously-skip-permissions"],
         _ => return Err("Unsupported permission contract".into()),
     };
     clean.extend(values.iter().map(|s| s.to_string()));
@@ -131,6 +131,9 @@ mod tests {
                 "untrusted"
             ]
         );
+        let mut claude = vec!["--permission-mode".into(), "auto".into()];
+        apply("claude@full", &mut claude).unwrap();
+        assert_eq!(claude, ["--dangerously-skip-permissions"]);
         assert!(parse("grok@edits").is_err());
         assert!(parse("codex@full@supervised").is_err());
         apply("codex@full", &mut args).unwrap();

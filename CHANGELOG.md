@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-beta.75
+
+- Select a pinned agent identity and a local Claude or Codex launcher before starting a new pane or handoff. Recheck the selected files before use.
+- Run Herdr pane commands and query its API schema or snapshot through Daedalus without opening the dashboard.
+
+- Find native session IDs automatically for live forks and checkpoints. On Linux, Desk checks the active Codex rollout or the Claude process registration. If the ID is unavailable, recheck the pane or choose a context handoff.
+- Show agent and harness profiles and model information in place of generated placeholders. Preserve custom labels and distinguish a configured default from a launch model.
+- Add **Switch harness…** for confirmed handoffs into a new pane. Keep the source running and offer the clicked terminal first as a destination.
+- Recheck pane identities before menu actions, including both swap targets. Fix project review and orchestration from the full terminal menu, plus copy and navigation shortcuts.
+
 ## 0.2.0-beta.74
 
 - Keep Desk and expanded-pane highlights on the selected text as it scrolls. A completed selection keeps the original text for subsequent copies.

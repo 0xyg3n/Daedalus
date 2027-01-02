@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn metadata_matches_reviewed_action_and_navigation_contract() {
         let registry = builtin();
-        assert_eq!(registry.actions.len(), 55);
+        assert_eq!(registry.actions.len(), 56);
         assert_eq!(registry.sections.len(), 11);
         // Add the reviewed interface-settings action to the existing Settings
         // page; retain all navigation sections and terminal shortcut order.
@@ -370,6 +370,9 @@ mod tests {
         assert_eq!(instance.page, TOOLS);
         assert_eq!(instance.effects, ["settings"]);
         assert!(super::super::session_menu::available(&instance.id));
+        let handoff = registry.action("terminal.handoff").unwrap();
+        assert_eq!(handoff.effects, ["launch", "confirm", "target"]);
+        assert!(super::super::session_menu::available(&handoff.id));
         let existing: Vec<_> = registry
             .actions
             .iter()
@@ -377,6 +380,7 @@ mod tests {
                 ![
                     "checkpoint.save-open",
                     "checkpoint.open-here",
+                    "terminal.handoff",
                     "settings.runtime",
                     "settings.instance",
                     "settings.memory",
@@ -436,6 +440,7 @@ mod tests {
                 "checkpoint.save-open",
                 "checkpoint.open-here",
                 "terminal.fork",
+                "terminal.handoff",
                 "terminal.duplicate",
                 "terminal.views",
                 "terminal.pin",

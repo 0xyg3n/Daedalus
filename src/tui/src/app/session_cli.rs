@@ -258,6 +258,7 @@ pub fn run_with(command: Command, source: &mut impl Source, out: &mut impl Write
                 match source.session(
                     &config,
                     Request::Launch {
+                        profile: Default::default(),
                         checkpoint: Box::new(checkpoint.checkpoint),
                         key: Some(checkpoint.key),
                         operation,

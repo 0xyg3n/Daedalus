@@ -497,6 +497,10 @@ pub fn login_plan(
     Ok(plan)
 }
 
+pub(crate) fn supports_handoff(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "grok" | "pi")
+}
+
 /// Capability evidence comes from a successful, bounded native help query supplied
 /// by the caller. Unsupported harnesses never acquire capabilities by matching text.
 pub fn checkpoint_capabilities(
@@ -510,7 +514,7 @@ pub fn checkpoint_capabilities(
         .split_whitespace()
         .map(|word| word.trim_matches(|c: char| matches!(c, ',' | '[' | ']' | '(' | ')')))
         .collect();
-    let native = matches!(tool.id, "claude" | "codex" | "grok" | "pi");
+    let native = supports_handoff(tool.id);
     let resume = native
         && if tool.id == "pi" {
             words.contains(&"--session")
