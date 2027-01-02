@@ -29,6 +29,7 @@ pub struct Menu {
     pub focused: String,
     anchor: String,
     anchor_key: String,
+    conversation: Option<String>,
     focused_key: String,
     group_target: bool,
     category: String,
@@ -532,6 +533,10 @@ pub fn show(ui: &mut Ui, target: &str, x: u16, y: u16) {
     };
     ui.context = Some(Menu {
         anchor_key: key(&anchor),
+        conversation: ui
+            .terminal_node(&anchor)
+            .and_then(|n| n.conversation_id())
+            .map(str::to_owned),
         focused_key: key(&focused),
         target,
         focused,
@@ -1008,6 +1013,21 @@ fn activate(ui: &mut Ui) -> Step {
         ui.status_error = true;
         return Step::Continue;
     }
+    if (matches!(
+        id.as_str(),
+        "menu" | "terminal.quick-fork" | "terminal.fork" | "terminal.handoff"
+    ) || id.starts_with("checkpoint."))
+        && menu.conversation.is_some()
+        && menu.conversation.as_deref()
+            != ui
+                .terminal_node(&menu.anchor)
+                .and_then(|n| n.conversation_id())
+    {
+        ui.status =
+            "The agent's session changed. Reopen the menu on the intended conversation.".into();
+        ui.status_error = true;
+        return Step::Continue;
+    }
     let stale = |id: &str, key: &str| {
         ui.terminal_node(id)
             .is_none_or(|node| node.conflicted || node.terminal_identity_key() != key)
@@ -1276,6 +1296,18 @@ mod tests {
             .position(|a| a.id == id)
             .unwrap();
         activate(ui)
+    }
+    #[test]
+    fn unchanged_terminal_cannot_transfer_an_open_fork_menu_to_another_session() {
+        let mut ui = fixture();
+        ui.snapshot.tree[1]
+            .fields
+            .push(crate::model::Field::new("Agent session", "source", "id"));
+        open_b(&mut ui);
+        query(&mut ui, "Quick fork");
+        ui.snapshot.tree[1].fields[0].value = "other".into();
+        assert!(matches!(activate(&mut ui), Step::Continue));
+        assert!(ui.status_error && ui.status.contains("session changed"));
     }
     #[test]
     fn quick_fork_is_bound_to_the_clicked_agent_even_when_another_is_selected() {

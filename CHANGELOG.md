@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0-beta.77
+
+- Show the unique pane ID in Desk titles. Fork review separately shows the source conversation ID and the observed model when available.
+- Cross-check process registrations and session reports before using a live conversation. Reject changed fork sources and avoid mistaking a fork parent for its child.
+- Manage Herdr labels with the opt-in Armonia names command. On Linux, accept model changes from process-verified Claude status observations.
+- Preserve the observed Claude model for live forks and support model routing through a matching private launcher. Stop before opening a pane if a detected custom provider has no matching launcher or gateway.
+- Wait for a newly created Herdr shell to become ready before sending a command once. Distinguish an unsent command from uncertain delivery and set the child pane identity for Unix launches.
+- Avoid redundant Herdr process queries during inventory refresh.
+
 ## 0.2.0-beta.76
 
 - Quick fork opens a reviewed split below the selected agent in its own tab. Choose a pane and preview a split below or to its right for a custom fork, handoff, checkpoint or new terminal.

@@ -1767,6 +1767,16 @@ impl SessionMenu {
             place(&launch.parent),
             field(&launch.parent, "pane_id")
         );
+        if launch.operation == Operation::NativeFork {
+            label.push_str(&format!("\nSource session: {}", launch.checkpoint.sid));
+            if let Some(model) = launch
+                .source
+                .as_ref()
+                .and_then(|p| p["foreground_display"]["model"].as_str())
+            {
+                label.push_str(&format!("\nSource model: {model}"));
+            }
+        }
         if let Some(choice) = &launch.license {
             label.push_str(&format!("\nLicense: {}\nNative profile: {}\nThe selected conversation history is copied to this profile. The source profile and saved checkpoint are retained.",choice.name,choice.home.display()));
         }

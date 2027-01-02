@@ -30,6 +30,12 @@ pub fn run(args: &[String], output: &mut impl std::io::Write) -> Result<(), Stri
         return Err("Use --json for native inventory output".into());
     }
     let directory = directory.ok_or("Missing --config-dir")?;
+    let (_, result) = snapshot(&directory)?;
+    serde_json::to_writer(&mut *output, &result).map_err(|_| "Cannot write inventory")?;
+    writeln!(output).map_err(|_| "Cannot write inventory".into())
+}
+
+pub(super) fn snapshot(directory: &std::path::Path) -> Result<(ControlConfig, Value), String> {
     let bytes = crate::core::layouts::read_private(&directory.join("control.json"))?
         .ok_or("Configuration missing; run config init or config import")?;
     let config = ControlConfig::parse(&bytes)?;
@@ -37,12 +43,11 @@ pub fn run(args: &[String], output: &mut impl std::io::Write) -> Result<(), Stri
     let budget = Arc::new(Budget::new(&config.runtime)?);
     adapter.discovery_budget = Some(budget.clone());
     let mut result = collect_with_budget(&config, &adapter, &socket_roots(), &budget);
-    if super::session_actions::enrich_sessions(&directory, &mut result, &adapter).is_err() {
+    if super::session_actions::enrich_sessions(directory, &mut result, &adapter).is_err() {
         result["errors"].as_array_mut().expect("inventory errors").push(json!({"backend":"sessions", "error":"Some harness session metadata could not be verified"}));
     }
     budget.finish(&mut result);
-    serde_json::to_writer(&mut *output, &result).map_err(|_| "Cannot write inventory")?;
-    writeln!(output).map_err(|_| "Cannot write inventory".into())
+    Ok((config, result))
 }
 
 pub fn socket_roots() -> Vec<PathBuf> {

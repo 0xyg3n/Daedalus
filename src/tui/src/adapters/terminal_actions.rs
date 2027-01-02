@@ -556,6 +556,56 @@ impl Terminals {
             self.launch_created_herdr(&pane, launch)
         }
     }
+    // A shell may briefly run startup helpers. Poll read-only observations
+    // of the same generation until the original shell owns the foreground.
+    // Never repeat split or run, even after an uncertain transport reply.
+    fn wait_for_herdr_shell(&self, pane: &Value) -> Result<Value> {
+        use std::time::{Duration, Instant};
+        let id = identity(pane)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut original = None;
+        let mut ready = false;
+        loop {
+            let actual = self.verify_generation(pane)?;
+            let info =
+                self.herdr_result(&id.endpoint, &["pane", "process-info", "--pane", &id.pane])?;
+            let info = &info["process_info"];
+            if info.get("pane_id").is_some_and(|p| p != &id.pane) {
+                return Err("Shell pane changed".into());
+            }
+            if let Some(pid) = info["shell_pid"].as_u64().filter(|n| *n > 0) {
+                if *original.get_or_insert(pid) != pid
+                    || actual["pid"].as_u64().is_some_and(|n| n != pid)
+                {
+                    return Err("Shell process changed".into());
+                }
+                let idle = info["foreground_processes"].as_array().is_some_and(|rows| {
+                    rows.len() == 1
+                        && rows[0]["pid"].as_u64() == Some(pid)
+                        && rows[0]["name"]
+                            .as_str()
+                            .is_none_or(|name| shell_name(name.trim_start_matches('-')))
+                });
+                if idle && ready {
+                    let verified = self.verify_generation(pane)?;
+                    if verified["agent"]
+                        .as_str()
+                        .is_some_and(|name| !name.is_empty() && !shell_name(name))
+                    {
+                        return Err("The new pane is already running a tool".into());
+                    }
+                    return Ok(verified);
+                }
+                ready = idle;
+            } else {
+                ready = false;
+            }
+            if Instant::now() >= deadline {
+                return Err("Shell is busy".into());
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
     /// Herdr creates a shell in the requested directory for splits, tabs and
     /// workspaces. Only a separate command needs a foreground check and run.
     pub fn launch_created_herdr(&self, pane: &Value, launch: &LaunchPlan) -> Result<Receipt> {
@@ -577,31 +627,30 @@ impl Terminals {
                 terminal: Some(pane.clone()),
             });
         }
+        let mut sent = false;
         let run = (|| -> Result<()> {
-            self.verify(pane)?;
-            let info = self.herdr_result(
-                &created.endpoint,
-                &["pane", "process-info", "--pane", &created.pane],
-            )?;
-            let info = info
-                .get("process_info")
-                .ok_or("Missing process information")?;
-            let processes = info
-                .get("foreground_processes")
-                .and_then(Value::as_array)
-                .ok_or("Missing foreground process information")?;
-            if processes.len() != 1
-                || processes[0].get("pid").is_none()
-                || processes[0].get("pid") != info.get("shell_pid")
-            {
-                return Err("New terminal is no longer an available shell".into());
-            }
-            self.verify(pane)?;
+            let actual = self.wait_for_herdr_shell(pane)?;
+            #[cfg(windows)]
+            let _ = actual;
             #[cfg(unix)]
             let command = {
                 let mut words = vec!["/usr/bin/env".to_owned(), "-i".to_owned()];
                 for (key, value) in &launch.environment {
-                    words.push(format!("{key}={value}"));
+                    if !key.starts_with("HERDR_") {
+                        words.push(format!("{key}={value}"));
+                    }
+                }
+                // The new agent must report to the child pane, never its parent.
+                words.push("HERDR_ENV=1".into());
+                words.push(format!("HERDR_PANE_ID={}", created.pane));
+                words.push(format!("HERDR_SESSION={}", created.endpoint));
+                for (field, key) in [
+                    ("workspace_id", "HERDR_WORKSPACE_ID"),
+                    ("tab_id", "HERDR_TAB_ID"),
+                ] {
+                    if let Some(value) = actual[field].as_str() {
+                        words.push(format!("{key}={value}"));
+                    }
                 }
                 words.push(
                     launch
@@ -625,6 +674,7 @@ impl Terminals {
             };
             #[cfg(windows)]
             let command = super::windows_launch::command(launch)?;
+            sent = true;
             self.herdr_result(&created.endpoint, &["pane", "run", &created.pane, &command])?;
             Ok(())
         })();
@@ -634,12 +684,20 @@ impl Terminals {
             } else {
                 ReceiptState::Unconfirmed
             },
-            message: if run.is_ok() {
-                "Launch submitted; the harness assigns its child session ID"
-            } else {
-                "New pane exists but launch is unconfirmed; inspect it before retrying"
-            }
-            .into(),
+            message: match run {
+                Ok(()) => format!(
+                    "Command submitted to {}. Waiting for the harness to report its own session.",
+                    created.pane
+                ),
+                Err(_) if sent => format!(
+                    "Command delivery to {} is unconfirmed. Inspect the pane before retrying.",
+                    created.pane
+                ),
+                Err(_) => format!(
+                    "Pane {} opened, but its shell was not verified. No command was sent.",
+                    created.pane
+                ),
+            },
             terminal: Some(pane.clone()),
         })
     }
@@ -648,6 +706,9 @@ pub(crate) fn is_interactive_shell(launch: &LaunchPlan) -> bool {
     let Some(name) = launch.binary.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
+    shell_name(name)
+}
+fn shell_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     matches!(
@@ -721,6 +782,69 @@ esac
             "\x1b[38;2;12;34;56mcolored\x1b[0m\n"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn herdr_waits_for_startup_then_submits_once_with_the_child_identity() {
+        use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
+        let d = std::env::temp_dir().join(format!("daedalus-shell-ready-{}", std::process::id()));
+        fs::create_dir(&d).unwrap();
+        let executable = d.join("herdr");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$4" in
+  get) echo '{"pane":{"pane_id":"new","terminal_id":"fresh","workspace_id":"w","tab_id":"t"}}' ;;
+  process-info)
+    if [ ! -e startup ]; then
+      touch startup
+      echo '{"process_info":{"pane_id":"new","shell_pid":3,"foreground_processes":[{"pid":4}]}}'
+    elif [ -e replaced ]; then
+      echo '{"process_info":{"pane_id":"new","shell_pid":7,"foreground_processes":[{"pid":7}]}}'
+    else
+      echo '{"process_info":{"pane_id":"new","shell_pid":3,"foreground_processes":[{"pid":3}]}}'
+    fi ;;
+  run) echo "$6" >> submitted; exit 1 ;;
+  *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let adapter = Terminals {
+            herdr: executable,
+            ..Terminals::default()
+        };
+        let launch = LaunchPlan {
+            operation: crate::core::checkpoints::Operation::NativeFork,
+            binary: d.join("fixture"),
+            cwd: d.clone(),
+            args: vec!["--fork-session".into()],
+            environment: BTreeMap::from([
+                ("HOME".into(), d.display().to_string()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("HERDR_PANE_ID".into(), "parent".into()),
+            ]),
+        };
+        let pane =
+            json!({"backend":"herdr","session":"work","pane_id":"new","terminal_id":"fresh"});
+        let receipt = adapter.launch_created_herdr(&pane, &launch).unwrap();
+        assert_eq!(receipt.state, ReceiptState::Unconfirmed);
+        assert!(receipt.message.contains("delivery"));
+        let command = fs::read_to_string(d.join("submitted")).unwrap();
+        assert!(
+            command.contains("HERDR_PANE_ID=new")
+                && command.contains("HERDR_ENV=1")
+                && command.contains("HERDR_SESSION=work")
+                && !command.contains("parent")
+        );
+        assert_eq!(command.lines().count(), 1);
+        fs::remove_file(d.join("startup")).unwrap();
+        fs::write(d.join("replaced"), "").unwrap();
+        let receipt = adapter.launch_created_herdr(&pane, &launch).unwrap();
+        assert!(receipt.message.contains("No command was sent"));
+        assert_eq!(fs::read_to_string(d.join("submitted")).unwrap(), command);
+        fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn herdr_spawn_clears_server_environment_and_preserves_literal_values() {

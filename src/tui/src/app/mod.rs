@@ -1,6 +1,7 @@
 pub mod agent_activity;
 pub mod agent_identity;
 pub mod agent_tools;
+pub mod armonia_names;
 pub mod armonia_status;
 pub mod backend;
 pub mod cli;

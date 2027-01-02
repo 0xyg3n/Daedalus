@@ -1066,6 +1066,14 @@ impl<S: Source> Backend<S> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let selected = topology.find(selected_id);
+        if let Some(expected) = request["expected_session"].as_str()
+            && selected
+                .and_then(|n| n.pane.as_ref())
+                .and_then(crate::adapters::terminals::reported_session)
+                != Some(expected)
+        {
+            return Err("The conversation changed since the pane was displayed. Refresh and select it again.".into());
+        }
         if let Some(raw) = action.strip_prefix("armonia:terminal:") {
             let identity: crate::core::identity::TerminalId =
                 serde_json::from_str(raw).map_err(|_| "Invalid live terminal identity")?;
@@ -2811,6 +2819,12 @@ impl Source for NativeSource {
                         config,
                         &environment,
                     )?;
+                    if operation == crate::core::checkpoints::Operation::NativeFork
+                        && target.harness == "claude"
+                        && let Some(pane) = source.as_ref()
+                    {
+                        profile.inherit_claude(&self.directory, pane, &mut prepared.launch)?;
+                    }
                     profile.apply(&self.directory, &target.harness, &mut prepared.launch)?;
                     if license.is_none() && profile.preset.is_none() {
                         super::gateway::wrap(

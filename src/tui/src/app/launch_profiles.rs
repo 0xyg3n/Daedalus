@@ -123,6 +123,48 @@ impl Catalog {
     }
 }
 impl Choice {
+    /// Carry forward only the reviewed model. Credentials and provider headers
+    /// are supplied by the pinned launcher or the matching configured gateway.
+    pub(super) fn inherit_claude(
+        &self,
+        directory: &Path,
+        source: &serde_json::Value,
+        launch: &mut LaunchPlan,
+    ) -> Result<()> {
+        let process = &source["_daedalus_handoff_process"];
+        let model = process["display"]["model"].as_str();
+        let endpoint = process["endpoint_digest"].as_str();
+        if self.preset.is_none() {
+            let gateway =
+                super::gateway::load(directory)?.filter(|g| g.enabled && g.harness == "claude");
+            let configured = gateway
+                .as_ref()
+                .map(|g| format!("{:x}", Sha256::digest(g.endpoint.as_bytes())));
+            if !process.is_null() && configured.as_deref() != endpoint {
+                return Err("The source Claude provider has no matching launcher or gateway. Configure its launch profile before forking.".into());
+            }
+        }
+        if let Some(model) = model {
+            if model.is_empty()
+                || model.starts_with('-')
+                || model.len() > 80
+                || !model
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
+            {
+                return Err("Unsupported source model identifier".into());
+            }
+            if self.preset.is_some() {
+                launch
+                    .environment
+                    .insert("DAEDALUS_FORK_MODEL".into(), model.into());
+            } else {
+                launch.args.splice(0..0, ["--model".into(), model.into()]);
+            }
+        }
+        Ok(())
+    }
+
     pub fn active(&self) -> bool {
         self.claude_full || self.preset.is_some() || self.identity.is_some()
     }
@@ -190,6 +232,57 @@ mod tests {
     use super::*;
     use crate::core::checkpoints::Operation;
     use std::{fs, os::unix::fs::PermissionsExt};
+    #[test]
+    fn routed_claude_fork_preserves_model_and_permission_without_inheriting_credentials() {
+        let d = std::env::temp_dir().join(format!("daedalus-routed-{}", std::process::id()));
+        fs::create_dir(&d).unwrap();
+        let exe = d.join("launcher");
+        fs::write(&exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let sha = format!("{:x}", Sha256::digest(fs::read(&exe).unwrap()));
+        fs::write(d.join("launch-profiles.json"),serde_json::json!([{"name":"Routed","harness":"claude","program":exe,"sha256":sha,"history":[d]}]).to_string()).unwrap();
+        fs::write(d.join("launch-permissions.json"), br#"{"claude":"full"}"#).unwrap();
+        let mut choice = Choice {
+            claude_full: true,
+            ..Default::default()
+        };
+        let mut launch = LaunchPlan {
+            operation: Operation::NativeFork,
+            binary: d.join("claude"),
+            cwd: d.clone(),
+            args: [
+                "--permission-mode",
+                "auto",
+                "--resume",
+                "source",
+                "--fork-session",
+            ]
+            .map(String::from)
+            .to_vec(),
+            environment: BTreeMap::from([
+                ("HOME".into(), d.display().to_string()),
+                ("PATH".into(), "/bin".into()),
+            ]),
+        };
+        let source = serde_json::json!({"_daedalus_handoff_process":{"endpoint_digest":"other-gateway","display":{"model":"fixture-model"}}});
+        assert!(choice.inherit_claude(&d, &source, &mut launch).is_err());
+        choice.preset = Catalog::load(&d).unwrap().presets.pop();
+        choice.inherit_claude(&d, &source, &mut launch).unwrap();
+        choice.apply(&d, "claude", &mut launch).unwrap();
+        assert_eq!(launch.binary, exe);
+        assert_eq!(
+            launch.args,
+            [
+                "--dangerously-skip-permissions",
+                "--resume",
+                "source",
+                "--fork-session"
+            ]
+        );
+        assert_eq!(launch.environment["DAEDALUS_FORK_MODEL"], "fixture-model");
+        assert!(!launch.environment.contains_key("ANTHROPIC_AUTH_TOKEN"));
+        fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn claude_permission_override_is_private_explicit_and_checked_again_before_spawn() {
         let d = std::env::temp_dir().join(format!("daedalus-permission-{}", std::process::id()));

@@ -71,6 +71,41 @@ fn claude(process: &ProcessEvidence, guard: &mut MetadataGuard<'_>) -> Result<Op
     Ok(Some(row.session_id))
 }
 
+/// The status line supplies a model, never a conversation ID for routing.
+pub(super) fn status_model(p: &ProcessEvidence, guard: &mut MetadataGuard<'_>) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Observation {
+        pid: u32,
+        proc_start: String,
+        session_id: String,
+        model: String,
+    }
+    let path = Path::new(&p.profile)
+        .join("daedalus-models")
+        .join(format!("{}.json", p.pid));
+    if !path.is_absolute() {
+        return None;
+    }
+    let m = owned(&path)?;
+    if m.mode() & 0o077 != 0 || m.len() > 1024 {
+        return None;
+    }
+    let bytes = guard.read(&path).ok()??;
+    guard.json(&bytes).ok()?;
+    let row: Observation = serde_json::from_slice(&bytes).ok()?;
+    (row.pid.to_string() == p.pid
+        && row.proc_start == p.start
+        && row.model.len() <= 80
+        && row.model.as_bytes().first()?.is_ascii_alphanumeric()
+        && row
+            .model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c))
+        && claude(p, guard).ok()?? == row.session_id)
+        .then_some(row.model)
+}
+
 fn rollout_id<'a>(root: &Path, path: &'a Path) -> Option<&'a str> {
     let file = path
         .file_name()?

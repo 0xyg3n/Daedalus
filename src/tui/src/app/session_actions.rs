@@ -196,6 +196,7 @@ fn terminal_ref(pane: &Value) -> Result<TerminalRef> {
 }
 #[derive(Debug, Clone)]
 struct ProcessEvidence {
+    endpoint_digest: Option<String>,
     display: Value,
     pid: String,
     start: String,
@@ -279,6 +280,7 @@ fn read_process(
     };
     let (mut profile, mut home) = (None, None);
     let (mut agent, mut model) = (None, None);
+    let mut endpoint_digest = None;
     for pair in raw_env.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         guard.entries(1)?;
         let Some(equal) = pair.iter().position(|b| *b == b'=') else {
@@ -286,6 +288,11 @@ fn read_process(
         };
         if &pair[..equal] == b"DAEDALUS_AGENT_PROFILE" {
             agent = std::str::from_utf8(&pair[equal + 1..]).ok();
+        } else if harness == "claude"
+            && &pair[..equal] == b"ANTHROPIC_BASE_URL"
+            && pair.len() > equal + 1
+        {
+            endpoint_digest = Some(format!("{:x}", Sha256::digest(&pair[equal + 1..])));
         } else if harness == "claude" && &pair[..equal] == b"ANTHROPIC_MODEL" {
             model = std::str::from_utf8(&pair[equal + 1..]).ok();
         } else if &pair[..equal] == tool.profile_variable.as_bytes() {
@@ -329,14 +336,28 @@ fn read_process(
         "profile":native.filter(safe).map(|name|name.trim_start_matches('.')),
         "model":launch.or(model).filter(safe)
     });
-    Ok(Some(ProcessEvidence {
+    let process = ProcessEvidence {
+        endpoint_digest,
         display,
         pid: pid.into(),
         start,
         argv,
         cwd: cwd.into(),
         profile,
-    }))
+    };
+    #[cfg(target_os = "linux")]
+    let process = {
+        let mut process = process;
+        if harness == "claude"
+            && let Some(model) = live_metadata::status_model(&process, guard)
+        {
+            process.display["model"] = json!(model);
+            process.display["model_source"] = json!("status");
+        }
+        guard.check()?;
+        process
+    };
+    Ok(Some(process))
 }
 #[cfg(all(test, unix))]
 fn foreground(adapter: &Terminals, pane: &Value, harness: &str) -> Result<Option<ProcessEvidence>> {
@@ -444,7 +465,14 @@ fn foreground_guarded(
     Ok(candidates.pop())
 }
 fn process_fingerprint(evidence: &Option<ProcessEvidence>) -> Value {
-    evidence.as_ref().map(|p|json!({"pid":p.pid,"start":p.start,"argv_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&p.argv).expect("argv strings"))),"cwd":p.cwd,"profile":p.profile})).unwrap_or(Value::Null)
+    let Some(p) = evidence else {
+        return Value::Null;
+    };
+    let args = serde_json::to_vec(&p.argv).expect("argv strings");
+    json!({
+        "pid":p.pid,"start":p.start,"argv_sha256":format!("{:x}",Sha256::digest(args)),
+        "cwd":p.cwd,"profile":p.profile,"endpoint_digest":p.endpoint_digest,"display":p.display
+    })
 }
 fn capture_fingerprint(
     _adapter: &Terminals,
@@ -482,6 +510,8 @@ fn check_process(
             .ok_or("Foreground harness disappeared")?;
         if before.start != after.start
             || before.argv != after.argv
+            || before.endpoint_digest != after.endpoint_digest
+            || before.display != after.display
             || before.profile != after.profile
             || before.cwd != after.cwd
         {
@@ -533,12 +563,7 @@ fn enrich_sessions_guarded(
     let mut enriched = 0;
     if let Some(panes) = snapshot["panes"].as_array_mut() {
         for pane in panes {
-            let needs_display = pane["label"].as_str().is_some_and(|s| {
-                s.contains(" · identity unassigned · ") || s.ends_with(" · model unreported")
-            });
-            if (terminals::reported_session(pane).is_some() && !needs_display)
-                || crate::adapters::pane_observations::conflicted(pane)
-            {
+            if crate::adapters::pane_observations::conflicted(pane) {
                 continue;
             }
             let Some(harness) = pane["agent"].as_str().and_then(harnesses::canonical_id) else {
@@ -549,42 +574,53 @@ fn enrich_sessions_guarded(
             }
             // Revalidate the terminal generation on both sides of discovery;
             // process evidence must never cross a replaced pane or PID.
-            let Ok(actual) = adapter.verify(pane) else {
+            let Ok(actual) = adapter.verify_generation(pane) else {
+                // Some transports offer only a snapshot. Retain its own report
+                // for display, without adding inferred IDs or authorizing actions.
                 continue;
             };
-            if actual["agent"].as_str().and_then(harnesses::canonical_id) != Some(harness) {
+            let observed = actual["agent"].as_str().and_then(harnesses::canonical_id);
+            // A verified hook can identify an agent before its terminal does.
+            if observed.is_none() && pane["agent_session"]["source"] == "hook" {
+                continue;
+            }
+            if observed != Some(harness) {
+                pane["agent_session"] = Value::Null;
                 continue;
             }
             if let Some(sid) = terminals::reported_session(&actual) {
                 if let Some(known) = terminals::reported_session(pane) {
                     if known != sid {
+                        pane["agent_session"] = Value::Null;
                         continue;
                     }
                 } else {
                     pane["agent_session"] = json!({"kind":"id","agent":harness,"value":sid});
                     enriched += 1;
                 }
-                if !needs_display {
-                    continue;
-                }
             }
             let mut display = Value::Null;
+            let known = terminals::reported_session(pane).unwrap_or_default();
             let discovered =
-                foreground_session_id(adapter, &actual, harness, metadata, &mut display);
+                foreground_session_id(adapter, &actual, harness, known, metadata, &mut display);
             metadata.check()?;
             let Ok(sid) = discovered else {
+                pane["agent_session"] = Value::Null;
                 continue;
             };
-            let Ok(again) = adapter.verify(&actual) else {
+            let Ok(again) = adapter.verify_generation(&actual) else {
+                pane["agent_session"] = Value::Null;
                 continue;
             };
             if again["agent"].as_str().and_then(harnesses::canonical_id) != Some(harness)
                 || again.get("agent_session") != actual.get("agent_session")
             {
+                pane["agent_session"] = Value::Null;
                 continue;
             }
             let known = terminals::reported_session(pane);
             if known.zip(sid.as_deref()).is_some_and(|(a, b)| a != b) {
+                pane["agent_session"] = Value::Null;
                 continue;
             }
             let preserve = known.is_some();
@@ -610,27 +646,70 @@ fn enrich_sessions_guarded(
 #[cfg(target_os = "linux")]
 mod live_metadata;
 
+fn validate_report(resolved: Option<String>, reported: &str) -> Result<Option<String>> {
+    if !reported.is_empty() && resolved.as_deref() != Some(reported) {
+        return Err("The reported session cannot be verified for this foreground process".into());
+    }
+    Ok(resolved)
+}
+
+// Inventory, checkpoints and live actions must agree on one current conversation.
+// A fork's resume argument is the parent and cannot identify the child.
+fn checked_session(
+    _adapter: &Terminals,
+    process: &ProcessEvidence,
+    harness: &str,
+    reported: &str,
+    pi_parent: Option<&str>,
+    _guard: &mut MetadataGuard<'_>,
+) -> Result<Option<String>> {
+    let args = harnesses::conversation_argv(&process.argv, harness).unwrap_or(&process.argv);
+    #[cfg(target_os = "linux")]
+    let native = live_metadata::resolve(_adapter, process, harness, None, _guard)?;
+    #[cfg(not(target_os = "linux"))]
+    let native: Option<String> = None;
+    if !reported.is_empty() && native.as_deref().is_some_and(|sid| sid != reported) {
+        return Err(
+            "The process registration and terminal report different sessions. Refresh the pane."
+                .into(),
+        );
+    }
+    let current = native.as_deref().unwrap_or(reported);
+    checkpoints::resolve_sid_with_pi_parent(args, harness, current, pi_parent)
+}
+
 #[cfg(unix)]
 fn foreground_session_id(
     adapter: &Terminals,
     pane: &Value,
     harness: &str,
+    reported: &str,
     metadata: &mut MetadataGuard<'_>,
     display: &mut Value,
 ) -> Result<Option<String>> {
     let Some(process) = foreground_guarded(adapter, pane, harness, metadata)? else {
         return Ok(None);
     };
-    let sid = harnesses::launch_conversation(&process.argv).map(|(_, sid)| sid);
-    #[cfg(target_os = "linux")]
-    let sid = live_metadata::resolve(adapter, &process, harness, sid, metadata)?;
+    let parent = if harness == "pi" {
+        pi_sessions::fork_parent(&process.argv, Path::new(&process.cwd), metadata)?
+    } else {
+        None
+    };
+    let sid = checked_session(
+        adapter,
+        &process,
+        harness,
+        reported,
+        parent.as_ref().map(|p| p.id.as_str()),
+        metadata,
+    )?;
     *display = process.display.clone();
     #[cfg(target_os = "linux")]
     if harness == "codex" && display["model"].is_null() {
         display["default_model"] = json!(live_metadata::default_model(&process, metadata));
     }
     check_process(adapter, &Some(process), harness, metadata)?;
-    Ok(sid)
+    validate_report(sid, reported)
 }
 
 #[cfg(any(windows, test))]
@@ -681,6 +760,7 @@ fn structured_foreground_guarded(
             return Err("Foreground harness identity is ambiguous".into());
         }
         found = Some(ProcessEvidence {
+            endpoint_digest: None,
             display: Value::Null,
             pid: pid.to_string(),
             start,
@@ -714,6 +794,7 @@ fn foreground_session_id(
     adapter: &Terminals,
     pane: &Value,
     harness: &str,
+    reported: &str,
     metadata: &mut MetadataGuard<'_>,
     display: &mut Value,
 ) -> Result<Option<String>> {
@@ -770,7 +851,9 @@ fn foreground_session_id(
     {
         *display = json!({"model":model});
     }
-    Ok(harnesses::launch_conversation(&process.argv).map(|(_, sid)| sid))
+    let args =
+        harnesses::conversation_argv(&process.argv, harness).ok_or("Unknown interactive launch")?;
+    validate_report(checkpoints::resolve_sid(args, harness, reported)?, reported)
 }
 
 impl SessionStore {
@@ -1207,21 +1290,26 @@ impl SessionStore {
             None
         };
         let reported = if let Some(process) = &evidence {
-            // An ambiguous native registration must not fall back to a stale resume argument.
-            #[cfg(target_os = "linux")]
-            if reported.is_empty() && matches!(harness.as_str(), "codex" | "claude") {
-                live_metadata::resolve(adapter, process, &harness, None, metadata)?;
-            }
-            checkpoints::resolve_sid_with_pi_parent(
-                harnesses::conversation_argv(&process.argv, &harness).unwrap_or(&process.argv),
+            checked_session(
+                adapter,
+                process,
                 &harness,
                 &reported,
-                pi_parent.as_ref().map(|parent| parent.id.as_str()),
+                pi_parent.as_ref().map(|p| p.id.as_str()),
+                metadata,
             )?
             .unwrap_or_default()
         } else {
             reported
         };
+        if !reported.is_empty()
+            && terminals::reported_session(pane).is_some_and(|sid| sid != reported)
+        {
+            return Err(
+                "The selected conversation changed or is no longer verified. Refresh the pane."
+                    .into(),
+            );
+        }
         let supplied_sid = supplied_sid.trim();
         if !supplied_sid.is_empty()
             && let Some(process) = &evidence
@@ -1344,6 +1432,12 @@ impl SessionStore {
             return Err("Handoff source changed while preparing; select it again".into());
         }
         let mut frozen = before;
+        // Transport reports may omit the model and identity even when they supply a SID.
+        if let Some(process) = &evidence
+            && !process.display.is_null()
+        {
+            frozen["foreground_display"] = process.display.clone();
+        }
         frozen["_daedalus_handoff_process"] =
             capture_fingerprint(adapter, &frozen, &harness, &evidence, &mut metadata)?;
         if checkpoint.sid.is_empty() && frozen["_daedalus_handoff_process"].is_null() {
@@ -1578,17 +1672,19 @@ impl SessionStore {
             None
         };
         let current_sid = if let Some(process) = &process {
-            checkpoints::resolve_sid_with_pi_parent(
-                harnesses::conversation_argv(&process.argv, &harness).unwrap_or(&process.argv),
+            checked_session(
+                adapter,
+                process,
                 &harness,
                 &reported,
                 pi_parent.as_ref().map(|parent| parent.id.as_str()),
+                metadata,
             )?
             .unwrap_or_default()
         } else {
             reported
         };
-        if (!checkpoint.sid.is_empty() && !current_sid.is_empty() && checkpoint.sid != current_sid)
+        if (!checkpoint.sid.is_empty() && checkpoint.sid != current_sid)
             || process.as_ref().is_some_and(|p| {
                 p.cwd != checkpoint.cwd
                     || (!checkpoint.profile.is_empty() && p.profile != checkpoint.profile)
@@ -3243,6 +3339,7 @@ mod tests {
         let root = profile.join("sessions/2026/01/01");
         fs::create_dir_all(&root).unwrap();
         let mut process = ProcessEvidence {
+            endpoint_digest: None,
             display: Value::Null,
             pid: "42".into(),
             start: "123".into(),
@@ -3281,6 +3378,49 @@ mod tests {
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(resolve(&process).unwrap().as_deref(), Some(other));
+        let observation = profile.join("daedalus-models/42.json");
+        fs::create_dir(observation.parent().unwrap()).unwrap();
+        for (session, start, model, expected) in [
+            (other, "123", "new-model", Some("new-model")),
+            (id, "123", "other-model", None),
+            (other, "124", "stale", None),
+            (other, "123", "invalid model", None),
+        ] {
+            fs::write(
+                &observation,
+                json!({"pid":42,"procStart":start,"sessionId":session,"model":model}).to_string(),
+            )
+            .unwrap();
+            fs::set_permissions(&observation, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(
+                live_metadata::status_model(
+                    &process,
+                    &mut MetadataGuard::new(Default::default()).unwrap()
+                )
+                .as_deref(),
+                expected
+            );
+        }
+        process.argv = ["claude", "--resume", id, "--fork-session"]
+            .map(String::from)
+            .to_vec();
+        let checked = |reported: &str| {
+            checked_session(
+                &f.adapter,
+                &process,
+                "claude",
+                reported,
+                None,
+                &mut f.adapter.metadata_guard().unwrap(),
+            )
+        };
+        assert_eq!(checked("").unwrap().as_deref(), Some(other));
+        assert_eq!(checked(other).unwrap().as_deref(), Some(other));
+        assert!(
+            checked(id).is_err(),
+            "a stale report cannot turn a fork into its parent"
+        );
+        assert!(checked("019a043e-1234-7000-8000-000000000003").is_err());
         process.start = "124".into();
         assert!(resolve(&process).is_err());
     }
@@ -3361,9 +3501,14 @@ mod tests {
             );
             assert_eq!(
                 terminals::reported_session(&snapshot["panes"][0]),
-                Some("new-current-selection")
+                // Mutable native pickers can change conversation in place. A
+                // conflicting fixed launch cannot identify the current session.
+                (!matches!(harness, "codex" | "claude" | "grok"))
+                    .then_some("new-current-selection"),
+                "{harness}"
             );
-            snapshot["panes"][0]["agent_session"]["source"] = json!("foreground");
+            snapshot["panes"][0]["agent_session"] =
+                json!({"kind":"id","agent":harness,"value":expected,"source":"foreground"});
             // This adapter supports metadata only: a terminal-output read is a
             // test failure, including while discarding vanished-process IDs.
             fs::remove_dir_all(&pid).unwrap();

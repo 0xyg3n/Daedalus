@@ -879,7 +879,7 @@ fn wall_cell(f: &mut Frame, rect: Rect, ui: &mut Ui, row: &TileRow, selected: bo
             ),
             Span::styled(
                 fit(
-                    &harness_icons::label(ui, &tile.harness, &tile.title),
+                    &pane_title(ui, Some(node), &tile.harness, &tile.title),
                     room.saturating_sub(used + 2 + width(&harness_icons::text(ui, &tile.harness))),
                     &theme,
                 ),
@@ -999,7 +999,7 @@ pub(super) fn wall_roster(f: &mut Frame, area: Rect, ui: &mut Ui, tiles: &[TileR
             .agent_session_ids
             .then(|| node.and_then(agent_session_label))
             .flatten();
-        let title = harness_icons::label(ui, harness, &clean(title));
+        let title = pane_title(ui, node, harness, &clean(title));
         let title = if height == 1
             && let Some(label) = &identity
         {
@@ -1117,7 +1117,7 @@ fn wall_chips(f: &mut Frame, grid: Rect, ui: &mut Ui, tiles: &[TileRow]) {
         };
         let harness = node.and_then(node_harness).unwrap_or("");
         let provider = harness_icons::text(ui, harness);
-        let title = harness_icons::label(ui, harness, &title);
+        let title = pane_title(ui, node, harness, &title);
         let room = (rect.width as usize).saturating_sub(width(&age) + 4 + width(&provider));
         let identity = ui
             .settings
@@ -1302,7 +1302,7 @@ pub(crate) fn draw_tile(
             ),
             Span::styled(
                 fit(
-                    &harness_icons::label(ui, &tile.harness, &tile.title),
+                    &pane_title(ui, Some(node), &tile.harness, &tile.title),
                     room.saturating_sub(width(&harness_icons::text(ui, &tile.harness))),
                     &theme,
                 ),
@@ -1524,6 +1524,23 @@ pub(super) fn detail_tip(rect: Rect, text: String) -> (Rect, String) {
     )
 }
 /// Keep the human name separate from harness/profile/session identity.
+fn pane_title(ui: &Ui, node: Option<&Node>, harness: &str, title: &str) -> String {
+    let Some((id, _)) = node.and_then(|n| {
+        n.parts
+            .iter()
+            .find(|(v, role)| role == "id" && !v.is_empty())
+    }) else {
+        return harness_icons::label(ui, harness, title);
+    };
+    let prefix = format!("{id} · ");
+    let rest = title.strip_prefix(&prefix).unwrap_or(title);
+    if rest == id || rest.is_empty() {
+        id.clone()
+    } else {
+        format!("{prefix}{}", harness_icons::label(ui, harness, rest))
+    }
+}
+
 pub(super) fn session_name(node: &Node) -> String {
     let names: Vec<_> = node
         .parts
@@ -1551,9 +1568,8 @@ pub(super) fn session_field<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty() && !v.starts_with("not reported"))
 }
 pub(crate) fn agent_session_label(node: &Node) -> Option<String> {
-    let field = node.fields.iter().find(|f| f.key == "Agent session")?;
-    (field.tone == "id" && !field.value.trim().is_empty())
-        .then(|| format!("SID: {}", clean(field.value.trim()).replace('\n', " ")))
+    node.conversation_id()
+        .map(|sid| format!("SID: {}", clean(sid.trim()).replace('\n', " ")))
 }
 pub(super) fn session_meta(node: &Node, show_session_ids: bool) -> String {
     let mut facts = Vec::new();
@@ -2190,7 +2206,14 @@ pub(super) fn split_panes(
             .and_then(|index| node_harness(&ui.snapshot.tree[*index]))
             .unwrap_or("");
         let provider = harness_icons::text(ui, harness);
-        let title = harness_icons::label(ui, harness, &title);
+        let title = pane_title(
+            ui,
+            nodes
+                .get(pane.id.as_str())
+                .map(|index| &ui.snapshot.tree[*index]),
+            harness,
+            &title,
+        );
         let room = rect
             .width
             .saturating_sub(4 + width(&age) as u16 + width(&provider) as u16)

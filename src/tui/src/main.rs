@@ -400,6 +400,13 @@ fn main() -> io::Result<()> {
         return daedalus_tui::app::workspace_api::run(&args[1..], &mut io::stdout())
             .map_err(io::Error::other);
     }
+    if args
+        .get(..2)
+        .is_some_and(|prefix| prefix == ["armonia", "names"])
+    {
+        return daedalus_tui::app::armonia_names::run(&args[2..], &mut io::stdout())
+            .map_err(io::Error::other);
+    }
     if args.first().is_some_and(|arg| arg == "inventory") {
         return daedalus_tui::app::inventory::run(&args[1..], &mut io::stdout())
             .map_err(io::Error::other);
@@ -1056,6 +1063,15 @@ fn switch(on: bool) -> &'static str {
 fn terminal_request(ui: &Ui, action: &str, node: &str) -> Value {
     let mut request =
         json!({"op":"action","page":WORKSPACES,"action":action,"node":node,"view":view_state(ui)});
+    if (matches!(
+        action,
+        "terminal.fork" | "terminal.quick-fork" | "terminal.handoff"
+    ) || action.starts_with("checkpoint.")
+        || action == node)
+        && let Some(sid) = ui.terminal_node(node).and_then(|n| n.conversation_id())
+    {
+        request["expected_session"] = json!(sid);
+    }
     if node.is_empty()
         && matches!(
             action,
