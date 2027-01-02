@@ -1258,6 +1258,10 @@ fn paste(ui: &mut Ui, text: &str) -> Step {
         && embed.live()
     {
         let text: String = text.chars().take(1 << 20).collect();
+        ui.selection = None;
+        ui.selection_history = None;
+        ui.text_drag = None;
+        ui.selection_copied = false;
         embed.paste(&text);
         return Step::Continue;
     }
@@ -2576,6 +2580,7 @@ fn terminal_scroll(ui: &mut Ui, mouse: MouseEvent) -> bool {
     let Some(id) = id else {
         return ui.view == View::Focus || (ui.view == View::Map && ui.map.area.contains(point));
     };
+    select::wheel(ui, &id, mouse);
     if let Some(embed) = ui.embed.as_mut().filter(|e| e.plan.node == id)
         && embed.mouse(mouse, ui.settings.terminal_scroll_rows)
     {

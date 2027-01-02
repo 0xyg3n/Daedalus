@@ -4,8 +4,10 @@
 //! selects even when the program inside wants the
 //! mouse. Ctrl+C copies the selection; with nothing selected it keeps its
 //! other meaning. Ctrl+V pastes into an attached terminal on Windows.
+mod history;
 use crate::model::{Ui, View};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+pub use history::{History, refresh};
 use ratatui::{buffer::Buffer, style::Modifier};
 
 /// Map a screen cell to a terminal id and a source row and column.
@@ -131,10 +133,14 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
         ui.selection = Some((id.clone(), anchor, cell));
     }
     if ui.selection.is_some() {
+        if same && let Some(history) = ui.selection_history.as_mut() {
+            history.extend(event.column, event.row);
+        }
         ui.text_click = None;
         ui.selection_copied = copy(ui) && !ui.status_error;
         return Some(crate::Step::Continue);
     }
+    ui.selection_history = None;
     if !same || event.modifiers.contains(KeyModifiers::SHIFT) {
         return Some(crate::Step::Continue);
     }
@@ -152,6 +158,11 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     });
     if double {
         if let Some((left, right)) = screen(ui, &id).and_then(|s| token(s, anchor)) {
+            let x = event.column.saturating_sub(anchor.1 - left);
+            ui.selection_history = History::start(ui, &id, x, event.row);
+            if let Some(history) = ui.selection_history.as_mut() {
+                history.extend(event.column.saturating_add(right - anchor.1), event.row);
+            }
             ui.selection = Some((id, (anchor.0, left), (anchor.0, right)));
             ui.selection_copied = copy(ui) && !ui.status_error;
         }
@@ -187,11 +198,25 @@ pub fn desk_release(ui: &mut Ui, event: MouseEvent) -> Option<crate::Step> {
     Some(step)
 }
 
+/// A wheel event can be the first movement of a held selection. Keep the
+/// starting row and never turn its eventual release into an application click.
+pub fn wheel(ui: &mut Ui, id: &str, mouse: MouseEvent) {
+    if let Some((node, anchor)) = &ui.text_drag
+        && node == id
+        && let Some(history) = ui.selection_history.as_mut()
+    {
+        history.extend(mouse.column, mouse.row);
+        ui.selection
+            .get_or_insert_with(|| (node.clone(), *anchor, *anchor));
+    }
+}
+
 /// Own a drag that is selecting text. A plain click still reaches the view.
 pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
     let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
+            ui.selection_history = None;
             ui.selection_copied = false;
             let Some((id, cell)) = cell_at(ui, mouse.column, mouse.row) else {
                 ui.text_drag = None;
@@ -200,6 +225,7 @@ pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
             };
             ui.selection = None;
             if shift || !app_wants_mouse(ui, mouse.column, mouse.row) {
+                ui.selection_history = History::start(ui, &id, mouse.column, mouse.row);
                 ui.text_drag = Some((id.clone(), cell));
                 if shift {
                     ui.selection = Some((id, cell, cell));
@@ -218,6 +244,9 @@ pub fn mouse(ui: &mut Ui, mouse: MouseEvent) -> bool {
                 return true;
             };
             if hit == id {
+                if let Some(history) = ui.selection_history.as_mut() {
+                    history.extend(mouse.column, mouse.row);
+                }
                 ui.selection = Some((id, anchor, cell));
             }
             true
@@ -253,6 +282,9 @@ fn screen<'a>(ui: &'a Ui, id: &str) -> Option<&'a vt100::Screen> {
 /// The selected text, or nothing when its terminal screen is unavailable.
 pub fn text(ui: &Ui) -> Option<String> {
     let (id, anchor, head) = ui.selection.as_ref()?;
+    if let Some(history) = ui.selection_history.as_ref() {
+        return history.text();
+    }
     Some(copy_text(screen(ui, id)?, *anchor, *head))
 }
 
@@ -260,6 +292,9 @@ pub fn paint(buf: &mut Buffer, ui: &Ui) {
     let Some((id, anchor, head)) = ui.selection.as_ref() else {
         return;
     };
+    if let Some(history) = ui.selection_history.as_ref() {
+        return history.paint(buf);
+    }
     let (start, end) = screen(ui, id).map_or_else(
         || ordered(*anchor, *head),
         |screen| range(screen, *anchor, *head),
@@ -406,6 +441,123 @@ mod tests {
             event(MouseEventKind::Down(MouseButton::Left), 0, 0),
         );
         assert!(ui.selection.is_none());
+    }
+
+    fn viewport(ui: &mut Ui, lines: &str) {
+        let preview = crate::model::Preview::new(lines, "");
+        ui.screens = vec![(
+            Rect::new(0, 0, 12, preview.lines),
+            "a".into(),
+            (0..preview.lines).map(|row| (row, 0)).collect(),
+        )];
+        ui.previews.insert("a".into(), preview);
+        refresh(ui);
+    }
+
+    fn highlight(ui: &Ui, x: u16, y: u16) -> bool {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 12, 5));
+        paint(&mut buf, ui);
+        buf[(x, y)].modifier.contains(Modifier::REVERSED)
+    }
+
+    #[test]
+    fn retained_selection_follows_output_and_reappears_after_a_page_jump() {
+        let mut ui = Ui {
+            view: View::Desk,
+            ..Ui::default()
+        };
+        viewport(&mut ui, "same\nold\nsame\ntarget\nlast");
+        let left = MouseButton::Left;
+        mouse(&mut ui, event(MouseEventKind::Down(left), 0, 3));
+        mouse(&mut ui, event(MouseEventKind::Drag(left), 5, 3));
+        desk_release(&mut ui, event(MouseEventKind::Up(left), 5, 3));
+        assert!(ui.selection_copied);
+        viewport(&mut ui, "old\nsame\ntarget\nlast\nnext");
+        assert!(highlight(&ui, 0, 2));
+        assert!(!highlight(&ui, 0, 3));
+        viewport(&mut ui, "A\nB\nC\nD\nE");
+        assert!(!(0..5).any(|i| highlight(&ui, 0, i)));
+        assert_eq!(text(&ui).as_deref(), Some("target"));
+        viewport(&mut ui, "same\nold\nsame\ntarget\nlast");
+        assert!(highlight(&ui, 0, 3));
+        viewport(&mut ui, "same\nold\nsame\nedited\nlast");
+        assert!(!highlight(&ui, 0, 3));
+        assert_eq!(text(&ui).as_deref(), Some("target"));
+        ui.screens.clear();
+        refresh(&mut ui);
+        assert!(text(&ui).is_none());
+        assert!(ui.selection_history.is_none());
+    }
+
+    #[test]
+    fn wheel_with_button_held_starts_a_selection_without_a_drag_event() {
+        let mut ui = Ui {
+            view: View::Desk,
+            ..Ui::default()
+        };
+        viewport(&mut ui, "one\ntwo\nthree");
+        mouse(
+            &mut ui,
+            event(MouseEventKind::Down(MouseButton::Left), 0, 1),
+        );
+        wheel(&mut ui, "a", event(MouseEventKind::ScrollUp, 0, 1));
+        viewport(&mut ui, "zero\none\ntwo");
+        desk_release(&mut ui, event(MouseEventKind::Up(MouseButton::Left), 0, 1));
+        assert_eq!(text(&ui).as_deref(), Some("one\nt"));
+        assert!(ui.selection_copied && ui.attach_click.is_none());
+    }
+
+    #[test]
+    fn drag_across_scrolled_pages_keeps_offscreen_rows_in_both_directions() {
+        for view in [View::Desk, View::Focus] {
+            for reverse in [false, true] {
+                let mut ui = Ui {
+                    view,
+                    ..Ui::default()
+                };
+                let pages = [
+                    "first\nsecond\nthird",
+                    "second\nthird\nfourth",
+                    "third\nfourth\nfifth",
+                    "fourth\nfifth\nlast",
+                ];
+                let (y, x, end) = if reverse { (2, 2, 1) } else { (0, 1, 2) };
+                let left = MouseButton::Left;
+                viewport(&mut ui, pages[if reverse { 3 } else { 0 }]);
+                mouse(&mut ui, event(MouseEventKind::Down(left), x, y));
+                mouse(&mut ui, event(MouseEventKind::Drag(left), end, 2 - y));
+                for i in 1..=3 {
+                    viewport(&mut ui, pages[if reverse { 3 - i } else { i }]);
+                }
+                desk_release(&mut ui, event(MouseEventKind::Up(left), end, 2 - y));
+                assert_eq!(
+                    text(&ui).as_deref(),
+                    Some("irst\nsecond\nthird\nfourth\nfifth\nlas")
+                );
+                assert!(ui.selection_copied);
+            }
+        }
+    }
+
+    #[test]
+    fn desk_selection_preserves_soft_wraps_wide_and_combining_cells() {
+        let mut ui = Ui {
+            view: View::Desk,
+            ..Ui::default()
+        };
+        viewport(&mut ui, "A界B e\u{301}🙂C\nlast");
+        ui.screens = vec![(
+            Rect::new(0, 0, 5, 3),
+            "a".into(),
+            vec![(0, 0), (0, 5), (1, 0)],
+        )];
+        let left = MouseButton::Left;
+        mouse(&mut ui, event(MouseEventKind::Down(left), 2, 0));
+        mouse(&mut ui, event(MouseEventKind::Drag(left), 2, 1));
+        assert_eq!(text(&ui).as_deref(), Some("界B e\u{301}🙂"));
+        assert!(highlight(&ui, 1, 0) && highlight(&ui, 2, 1));
+        mouse(&mut ui, event(MouseEventKind::Drag(left), 1, 2));
+        assert_eq!(text(&ui).as_deref(), Some("界B e\u{301}🙂C\nla"));
     }
 
     #[test]

@@ -630,6 +630,7 @@ fn present(
             *target = cell;
         }
     }
+    crate::select::refresh(ui);
     crate::select::paint(f.buffer_mut(), ui);
     if ui.tooltip.is_some()
         || ui.dialog.is_some()
