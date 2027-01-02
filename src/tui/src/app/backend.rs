@@ -3736,7 +3736,7 @@ mod tests {
         assert_eq!(first["version"], 2);
         assert_eq!(first["kind"], "state");
         assert_eq!(first["sections"].as_array().unwrap().len(), 11);
-        assert_eq!(first["terminal_actions"].as_array().unwrap().len(), 22);
+        assert_eq!(first["terminal_actions"].as_array().unwrap().len(), 23);
         assert_eq!(first["terminals"], 1);
         assert!(first["catalog"].as_array().unwrap().len() > 42);
         assert_eq!(first["workspace"]["apply"]["mode"], "tree");
@@ -3957,7 +3957,7 @@ mod tests {
     #[test]
     fn unavailable_actions_are_marked_without_removing_menu_entries() {
         let frame = backend().refresh().unwrap();
-        assert_eq!(frame["terminal_actions"].as_array().unwrap().len(), 22);
+        assert_eq!(frame["terminal_actions"].as_array().unwrap().len(), 23);
         assert!(
             frame["terminal_actions"]
                 .as_array()

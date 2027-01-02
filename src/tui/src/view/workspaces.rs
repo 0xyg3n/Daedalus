@@ -1414,6 +1414,10 @@ pub(crate) fn preview_screen(f: &mut Frame, screen: Rect, ui: &mut Ui, id: &str)
         && offset == 0
         && let Some(observer) = ui.observers.get_mut(id)
         && observer.fitting_preview()
+        && !ui
+            .previews
+            .get(id)
+            .is_some_and(|p| p.error.is_empty() && p.lines > 0)
     {
         f.render_widget(
             Paragraph::new(Span::styled("Reading screen…", theme.fg(Tone::Faint))),
@@ -1880,13 +1884,7 @@ pub(super) fn focus_panel(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16
             line.push_str(&format!(" · {id}"));
         }
         let rows = if separate_identity { 2 } else { 1 };
-        let back = ui.fullscreen_from.map(|origin| {
-            if origin == crate::model::View::Map {
-                "[Tetris]"
-            } else {
-                "[Back]"
-            }
-        });
+        let back = ui.fullscreen_from.map(|_| "[Back]");
         let title_width = inner
             .width
             .saturating_sub(back.map_or(0, |text| text.len() as u16 + 1));

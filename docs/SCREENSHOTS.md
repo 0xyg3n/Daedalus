@@ -3,7 +3,9 @@
 These screens show Daedalus running in a separate terminal with sample data.
 Run `daedalus tui --demo` to explore the same workspace and controls.
 
-## Tetris
+## Tetris (archived)
+
+These screenshots show beta.62. F4 now opens Desk.
 
 **F4** opens all panes from the selected tab. Herdr supplies the native split
 layout. Daedalus adds colored pane titles, numbered activity, and editable

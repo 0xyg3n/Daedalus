@@ -614,14 +614,20 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
     }
     let mut x = body.x;
     let button = if body.width >= 21 { 6 } else { 0 };
-    let room = (body.width - 3 - button) as usize;
+    let fork = if body.width >= 30 && pages.current.is_some_and(|p| p.is_agent() && !p.conflicted) {
+        8
+    } else {
+        0
+    };
+    let cube = if body.width >= 40 { 6 } else { 0 };
+    let room = (body.width - 3 - button - fork - cube) as usize;
     let count = (room / 12).max(1);
     let first = start(tab, pages.tabs.len(), count);
     let cap = (room / pages.tabs.len().min(count).max(1)).min(26);
     for (i, (group, pane)) in pages.tabs.iter().enumerate().skip(first).take(count) {
         let title = fit(&clean(&group.label), cap.saturating_sub(7), &theme);
         let label = format!(" {} {title} ", i + 1);
-        let w = (width(&label) as u16 + 2).min(body.right() - x - 3 - button);
+        let w = (width(&label) as u16 + 2).min(body.right() - x - 3 - button - fork - cube);
         let rect = Rect::new(x, body.y, w, 1);
         let style = if tab == i {
             theme.selected(1.0).add_modifier(Modifier::BOLD)
@@ -679,7 +685,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
         Vec::new()
     };
     let can_add = pages.current.is_some_and(|node| node.backend != "native");
-    let mut right_edge = body.right() - button;
+    let native_fork = pages.current.is_some_and(|p| p.backend == "native");
+    let mut right_edge = body.right() - button - fork - cube;
     if ui.settings.agent_session_ids
         && let Some(sid) = pages.current.and_then(super::agent_session_label)
         && width(&sid) + 5 <= (right_edge - x) as usize
@@ -689,7 +696,12 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
             Paragraph::new(sid)
                 .right_aligned()
                 .style(theme.fg(Tone::Muted)),
-            Rect::new(x + 4, body.y, body.right() - button - x - 5, 1),
+            Rect::new(
+                x + 4,
+                body.y,
+                body.right() - button - fork - cube - x - 5,
+                1,
+            ),
         );
     }
     if button > 0 {
@@ -704,6 +716,19 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
             rect,
         );
         ui.view_hits.push((rect, View::Tree));
+    }
+    if cube > 0 {
+        let rect = Rect::new(body.right() - button - cube, body.y, cube, 1);
+        let style = if hovered(ui, rect) {
+            theme.selected(1.0)
+        } else {
+            theme.fg(Tone::Violet)
+        };
+        f.render_widget(
+            Paragraph::new(" Cube ").style(style.add_modifier(Modifier::BOLD)),
+            rect,
+        );
+        ui.view_hits.push((rect, View::Cube));
     }
     if tip.is_some() {
         ui.tooltip = tip;
@@ -726,6 +751,20 @@ pub(super) fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) -> Option<(u16, u16)>
     ui.quick_hits.push((add_row, "project.home-shell".into()));
     if over {
         ui.tooltip = Some((add_row, "New workspace · shell in ~   n for options".into()));
+    }
+    if fork > 0 {
+        control(
+            f,
+            ui,
+            Rect::new(body.right() - button - fork - cube, body.y, fork, 1),
+            "terminal.quick-fork",
+            if native_fork { "Fork +" } else { "Fork ↓" },
+            if native_fork {
+                "Quick fork in this workspace"
+            } else {
+                "Quick fork below the selected pane · same tab and profile"
+            },
+        );
     }
     if can_add {
         control(

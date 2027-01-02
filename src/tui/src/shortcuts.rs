@@ -34,7 +34,7 @@ pub fn bindings(ui: &Ui) -> Vec<Binding> {
         ),
         ("Workspaces", "F10", "Return to Desk"),
         ("Workspaces", "Alt+C", "Open Cube"),
-        ("Workspaces", "F4", "Open editable Tetris"),
+        ("Workspaces", "F4", "Open selection in Desk"),
         (
             "Workspaces",
             "F6",
@@ -48,14 +48,14 @@ pub fn bindings(ui: &Ui) -> Vec<Binding> {
         (
             "Tree",
             "F4 / Ctrl+Enter / double click",
-            "Open Tetris for the selected workspace, tab or pane",
+            "Open Desk for the selected workspace, tab or pane",
         ),
         (
             "Workspaces",
             "Shift+F10 / Menu key",
             "Open actions for the selected pane or branch",
         ),
-        ("Tetris", "Esc", "Detach / clear search / return to Tree"),
+        ("Desk", "Esc", "Detach / clear search / return to Tree"),
         (
             "Workspaces",
             "F5",
@@ -67,29 +67,9 @@ pub fn bindings(ui: &Ui) -> Vec<Binding> {
             "Close Daedalus and return to original pane",
         ),
         (
-            "Tetris",
-            "Drag title / shared divider",
-            "Swap panes / resize neighboring panes without overlap",
-        ),
-        (
             "Attached terminal",
             "Ctrl+] then S",
             "Quick private checkpoint",
-        ),
-        (
-            "Tetris",
-            "PageUp / PageDown",
-            "Switch tab; mouse buttons also switch tabs",
-        ),
-        (
-            "Tetris",
-            "Click / wheel in pane",
-            "Type in / scroll this pane without changing the layout",
-        ),
-        (
-            "Tetris",
-            "Workspace / pane numbers",
-            "Click the top badges to switch",
         ),
         (
             "Pane menu",
@@ -149,7 +129,7 @@ pub fn bindings(ui: &Ui) -> Vec<Binding> {
             "n",
             "Create a shell, agent terminal or workspace",
         ),
-        ("Workspaces", "[ / ]", "Switch Desk / Tree"),
+        ("Workspaces", "[ / ]", "Switch Desk / Tree / Cube"),
         ("Workspaces", "m", "All actions for the selected terminal"),
         ("Workspaces", "o", "Order by activity or workspace layout"),
         ("Workspaces", "L", "Save current layout"),

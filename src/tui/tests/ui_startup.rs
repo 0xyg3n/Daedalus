@@ -370,7 +370,7 @@ fn remote_embedded_terminal_stream_and_keyboard_input_use_the_ssh_transport() {
     ui.master.write_all(b"2").unwrap();
     ui.wait_text("Remote fixture");
     ui.master.write_all(b"\x1b[B\x1b[B\x1b[B\x1bOS").unwrap();
-    ui.wait_text("Workspaces > Tetris");
+    ui.wait_text("Desk");
     ui.master.write_all(b"a").unwrap();
     ui.wait_text("Typing");
     ui.master
@@ -1100,7 +1100,7 @@ fn real_ui_reports_agent_work_wait_idle_and_reviewed_feedback_visibility() {
 }
 
 #[test]
-fn map_tracks_native_swaps_from_refresh_with_changed_reading_order_in_the_real_ui() {
+fn desk_tracks_native_swaps_from_refresh_with_changed_reading_order_in_the_real_ui() {
     use daedalus_tui::app::config::ControlConfig;
     use std::os::unix::fs::PermissionsExt;
     let mut ui = Ui::configured(false, true);
@@ -1167,19 +1167,19 @@ exec /bin/cat "$SWAP_UI_SNAPSHOT"
     click_label(&mut ui, "Fixture tab");
     ui.master.write_all(b"\x1b[21;2~").unwrap();
     ui.wait_text("Workspace actions");
-    ui.master
-        .write_all(b"\tOpen this branch in Tetris")
-        .unwrap();
-    ui.wait_text("Open this branch in Tetris_");
+    ui.master.write_all(b"\tOpen this branch in Desk").unwrap();
+    ui.wait_text("Open this branch in Desk_");
     ui.master.write_all(b"\r").unwrap();
-    ui.wait_text("[+]");
-    ui.wait_text("[Tree]");
-    click_label(&mut ui, "[Tree]");
-    ui.wait_presence("[+]", false);
+    ui.wait_text("Workspaces > Desk");
+    ui.master.write_all(b"\x1b").unwrap();
+    ui.wait_text("Workspaces > Tree");
     ui.wait_text("Fixture tab");
     click_label(&mut ui, "Fixture tab");
     ui.master.write_all(b"\x1b[14~").unwrap();
-    ui.wait_text("[+]");
+    ui.wait_text("Workspaces > Desk");
+    // Move the pointer off the tab to dismiss its tooltip over the first pane title.
+    ui.master.write_all(b"\x1b[<35;70;20M").unwrap();
+    ui.wait_text("LEFT_SENTINEL");
     // Footer controls remain clickable around modal overlays and share their
     // keyboard paths, including backend-owned dialog replies.
     ui.wait_text("Esc  Tree");
@@ -1189,6 +1189,7 @@ exec /bin/cat "$SWAP_UI_SNAPSHOT"
     click_label(&mut ui, "Close");
     ui.wait_presence("Pane actions", false);
     ui.wait_text("Esc  Tree");
+    ui.wait_text("All keys");
     click_label(&mut ui, "All keys");
     ui.wait_text("Keyboard shortcuts");
     ui.wait_text("PgDn  Next");
@@ -1207,11 +1208,7 @@ exec /bin/cat "$SWAP_UI_SNAPSHOT"
     let columns = |ui: &Ui| {
         let text = ui.screen.screen().contents();
         text.lines()
-            .find(|line| {
-                line.contains("[+]")
-                    && line.contains("LEFT_SENTINEL")
-                    && line.contains("RIGHT_SENTINEL")
-            })
+            .find(|line| line.contains("LEFT_SENTINEL") && line.contains("RIGHT_SENTINEL"))
             .map(|line| {
                 (
                     line.find("LEFT_SENTINEL").unwrap(),
@@ -1236,13 +1233,13 @@ exec /bin/cat "$SWAP_UI_SNAPSHOT"
     fs::rename(staged, &snapshot_path).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        ui.wait_text("Panes");
+        ui.wait_text("LEFT_SENTINEL");
         if columns(&ui).is_some_and(|(left, right)| right < left) {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Native pane swap did not reach Tetris: {}",
+            "Native pane swap did not reach Desk: {}",
             ui.screen.screen().contents()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -1307,7 +1304,7 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
     ui.wait_text("Fork with which license?");
     ui.wait_text("Fixture account");
     ui.master.write_all(b"\x1b[B\r").unwrap();
-    ui.wait_text("Open a new pane below which terminal?");
+    ui.wait_text("Choose pane location");
     ui.master.write_all(b"\r").unwrap();
     ui.wait_text("License: Fixture account");
     ui.wait_text("Native profile:");
@@ -1319,9 +1316,8 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
     );
     assert!(!selected.join("sessions").exists());
     // Exercise the mouse context-menu entry into the same checked launch flow.
-    ui.master.write_all(b"2\x1b[14~").unwrap();
-    ui.wait_text("Panes");
-    ui.wait_text("[+]");
+    ui.master.write_all(b"2\x1b[21~").unwrap();
+    ui.wait_text("Fork");
     ui.master
         .write_all(b"\x1b[<2;20;12M\x1b[<2;20;12m")
         .unwrap();
@@ -1335,7 +1331,7 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
     ui.master.write_all(b"\x1b[B\r").unwrap();
     ui.wait_text("Fork with which license?");
     ui.master.write_all(b"\r").unwrap();
-    ui.wait_text("Open a new pane below which terminal?");
+    ui.wait_text("Choose pane location");
     ui.wait_text("Here");
     ui.master.write_all(b"\r").unwrap();
     ui.wait_text("NEW split pane");
@@ -1346,6 +1342,18 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
         checkpoints
     );
     assert!(!selected.join("sessions").exists());
+    // Quick fork stays in the clicked tab and never asks for a destination or license.
+    ui.master
+        .write_all(b"\x1b[<2;20;12M\x1b[<2;20;12m")
+        .unwrap();
+    ui.wait_text("Pane actions");
+    ui.master.write_all(b"Quick fork").unwrap();
+    ui.wait_text("Quick fork_");
+    ui.master.write_all(b"\r").unwrap();
+    ui.wait_text("NEW split pane");
+    ui.wait_text("below");
+    ui.master.write_all(b"\x1b").unwrap();
+    ui.wait_text("Cancelled");
     // From a live pane, neither path should display a session ID input.
     for (action, picker) in [
         ("Fork this agent", "Native fork in codex"),
@@ -1364,10 +1372,12 @@ fn codex_fork_license_picker_reaches_review_in_real_ui_without_launching() {
             ui.wait_text("Fork with which license?");
             ui.master.write_all(b"\r").unwrap();
         }
-        ui.wait_text("Open a new pane below which terminal?");
+        ui.wait_text("Choose pane location");
         ui.wait_text("Here");
-        ui.master.write_all(b"\r").unwrap();
+        ui.wait_text("+ NEW");
+        ui.master.write_all(b"\x1b[C\r").unwrap();
         ui.wait_text("NEW split pane");
+        ui.wait_text("right of");
         ui.master.write_all(b"\x1b").unwrap();
         ui.wait_text("Cancelled");
         assert!(!directory.join("checkpoints").exists());

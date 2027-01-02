@@ -19,18 +19,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.75/daedalus-0.2.0-beta.75-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.75/Daedalus-0.2.0-beta.75-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.76/daedalus-0.2.0-beta.76-x86_64-linux"><img src="assets/badges/download-linux.svg" width="260" height="120" alt="Download for Linux — x86-64 executable"></a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.76/Daedalus-0.2.0-beta.76-setup.exe"><img src="assets/badges/download-windows.svg" width="260" height="120" alt="Download for Windows — x64 installer"></a>
 </p>
 <p align="center">
   SHA-256:
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.75/daedalus-0.2.0-beta.75-x86_64-linux.sha256">Linux</a> ·
-  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.75/Daedalus-0.2.0-beta.75-setup.exe.sha256">Windows</a>
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.76/daedalus-0.2.0-beta.76-x86_64-linux.sha256">Linux</a> ·
+  <a href="https://github.com/0xyg3n/Daedalus/releases/download/v0.2.0-beta.76/Daedalus-0.2.0-beta.76-setup.exe.sha256">Windows</a>
 </p>
 
 [Release notes and all downloads](https://github.com/0xyg3n/Daedalus/releases).
-
-<img src="assets/screenshots/beta62/tetris.png" alt="Tetris workspace with ten differently sized terminal panes, pane IDs and color-coded activity" width="100%">
 
 [Screenshot tour](docs/SCREENSHOTS.md) · [Context menu reference](docs/TUI.md#context-menu) · [Video tour](assets/screenshots/demo.mp4)
 
@@ -44,8 +42,8 @@
   Activity circles show which workspaces need attention. Local Herdr panes fit
   their space before you click when their direct attachment slots are free.
   Click a pane to type or switch to Tree to browse the full inventory.
-- **Arrange your workspace.** Press F4 for [Tetris](docs/TUI.md#tetris-and-herdr-popup).
-  Resize or swap panes, compare two workspaces, or press F11 to enlarge a pane.
+- **Fork an agent.** Choose **Quick fork** to review a split below the agent.
+  **Fork this agent** lets you choose a tab, pane and direction on the layout preview.
 - **Review a project.** F6 shows Git changes, path staging, local commits and isolated worktrees.
 - **Coordinate agents.** F7 builds durable task plans with dependencies and parallel limits. Connect the same TUI to an SSH environment; [project controls](docs/TUI.md#project-workflows) explain the supported workflow.
 - **Continue a conversation.** Save checkpoints, resume or fork supported sessions,
@@ -132,7 +130,6 @@ arbitrary shells cannot be adopted into a new PTY.
 | Tiles | Work within one workspace, with a large selected terminal and companion previews. |
 | Wall | Scan activity across workspaces and inspect a selected terminal. |
 | Cube | Rotate terminals within a workspace, resize the front face and attach in place. |
-| Tetris | Arrange, resize and swap panes across the workspace. |
 
 | Tree | Tiles |
 | --- | --- |

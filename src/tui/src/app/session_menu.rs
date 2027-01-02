@@ -139,6 +139,7 @@ pub struct SessionMenu {
     pending: Option<Pending>,
     view: Option<View>,
     spawn_anchor: Option<Value>,
+    quick_fork: bool,
     catalog: super::launch_profiles::Catalog,
     profile: super::launch_profiles::Choice,
 }
@@ -268,6 +269,7 @@ enum Stage {
         rename: bool,
     },
     Duplicate(Value),
+    NewDestination(Vec<Value>),
     ViewerDestination {
         source: Value,
         panes: Vec<Value>,
@@ -317,6 +319,7 @@ pub fn available(id: &str) -> bool {
                 | "project.home-shell"
                 | "workflow.new"
                 | "terminal.fork"
+                | "terminal.quick-fork"
                 | "terminal.handoff"
                 | "terminal.duplicate"
                 | "terminal.pin"
@@ -351,6 +354,70 @@ fn field(value: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .into()
+}
+pub(super) fn place(pane: &Value) -> String {
+    let labels: Vec<_> = ["session", "workspace_id", "tab_id", "window_id"]
+        .iter()
+        .filter_map(|k| pane[*k].as_str().filter(|s| !s.is_empty()))
+        .collect();
+    labels.join(" / ")
+}
+fn parse_placement(value: &str) -> (Placement, &str) {
+    match value.split_once(':') {
+        Some(("window", index)) => (Placement::Window, index),
+        Some(("right", index)) => (Placement::Right, index),
+        _ => (Placement::Split, value),
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum LocationUse {
+    Launch,
+    New,
+    Viewer,
+}
+/// Indices only address the frozen, verified observations held by this dialog.
+/// The UI uses terminal keys to draw the original tab, never labels for routing.
+fn placement_options(
+    panes: &[Value],
+    here: bool,
+    purpose: LocationUse,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut locations = Vec::new();
+    let mut options = Vec::new();
+    for (i, p) in panes.iter().enumerate() {
+        let key = serde_json::to_string(&crate::adapters::terminals::identity(p)?)
+            .map_err(|_| "Invalid terminal identity")?;
+        let title = tree::title(p, "");
+        let place = place(p);
+        let id = field(p, "pane_id");
+        let local = here && i == 0;
+        let native = p["backend"] == "native";
+        let label = if local { "Here · " } else { "" };
+        let how = if native { "auto" } else { "below" };
+        locations.push(
+            json!({"key":key,"id":id,"place":place,"title":title,"here":local,"native":native}),
+        );
+        options.push(json!([
+            i.to_string(),
+            format!("{label}{how} {id} · {title}"),
+            place
+        ]));
+        if purpose != LocationUse::Viewer && !native {
+            options.push(json!([
+                format!("right:{i}"),
+                format!("Right of {id} · {title}"),
+                place
+            ]));
+        }
+        if purpose == LocationUse::Launch && p["backend"] == "tmux" {
+            options.push(json!([
+                format!("window:{i}"),
+                format!("New tmux window in {}", field(p, "session")),
+                "Creates a new window, preserving the original terminal."
+            ]));
+        }
+    }
+    Ok((options, locations))
 }
 fn description(pane: &Value) -> String {
     format!(
@@ -411,6 +478,7 @@ impl SessionMenu {
         self.pending = None;
         self.view = None;
         self.spawn_anchor = None;
+        self.quick_fork = false;
         self.catalog = Default::default();
         self.profile = Default::default();
     }
@@ -658,6 +726,7 @@ impl SessionMenu {
             return self.wizard.start(action, config, seq);
         }
         self.spawn_anchor = None;
+        self.quick_fork = action == "terminal.quick-fork";
         self.catalog = Default::default();
         self.profile = Default::default();
         if matches!(
@@ -669,6 +738,7 @@ impl SessionMenu {
                 | "checkpoint.open-here"
                 | "checkpoint.save-open"
                 | "terminal.fork"
+                | "terminal.quick-fork"
                 | "terminal.handoff"
         ) || action.starts_with("checkpoint:")
         {
@@ -844,7 +914,7 @@ impl SessionMenu {
                 .map(|a| a.title.clone())
                 .unwrap_or_else(|| action.into());
             let text = match action {
-                "help.guide" => "Navigate with Tab or number keys; arrows select, Enter opens an action, Esc cancels. Ctrl+P searches commands. Workspaces groups servers, sessions, windows and exact terminals. Left/Right folds the tree. F2 opens pane actions, F3 toggles Focus, F4 opens Tetris, and F5 saves a private checkpoint with visible output. [ and ] switch layouts. Right click opens pane actions.\n\nSelect a terminal: a attaches, w watches, c saves a checkpoint, f forks, d duplicates its view, p pins. L saves the current layout. Ctrl+] then D detaches; the terminal keeps running. q checks for updates before exiting without stopping agents. Options → Application → Check for updates (Ctrl+U) checks on demand.\n\nSetup imports private configuration or starts fresh. Review dependency changes before installation. Account sign-in belongs to each native harness. Checkpoint resume/fork depends on the installed harness capabilities; cross-harness handoff supplies context to a new session. A duplicate view shares the original terminal.\n\nAvailable actions depend on the selected terminal backend and harness. Submitted operations are not proof of completed work. Configuration and credentials are stored privately.".into(),
+                "help.guide" => "Navigate with Tab or number keys; arrows select, Enter opens an action, Esc cancels. Ctrl+P searches commands. Workspaces groups servers, sessions, windows and exact terminals. Left/Right folds the tree. F2 opens pane actions, F3 toggles Focus, F4 opens Desk, and F5 saves a private checkpoint with visible output. [ and ] switch layouts. Right click opens pane actions.\n\nSelect a terminal: a attaches, w watches, c saves a checkpoint, f forks, d duplicates its view, p pins. L saves the current layout. Ctrl+] then D detaches; the terminal keeps running. q checks for updates before exiting without stopping agents. Options → Application → Check for updates (Ctrl+U) checks on demand.\n\nSetup imports private configuration or starts fresh. Review dependency changes before installation. Account sign-in belongs to each native harness. Checkpoint resume/fork depends on the installed harness capabilities; cross-harness handoff supplies context to a new session. A duplicate view shares the original terminal.\n\nAvailable actions depend on the selected terminal backend and harness. Submitted operations are not proof of completed work. Configuration and credentials are stored privately.".into(),
                 "hooks.profile" => {
                     let roster=super::hook_install::capabilities().iter().map(|cap|format!("{} · {}\n{}\n{}",cap.harness,if cap.installable{"native profile installation available"}else{"installation unavailable"},cap.integration,cap.reference)).collect::<Vec<_>>().join("\n\n");
                     format!("Native hook profiles\n\nTelegram delivery publishes final responses. Progress reports tool activity. Notifications report attention and permission events. Optional Hindsight queues memory work. Exact process, conversation and terminal identities are verified for each registration. Hook installation preserves unrelated handlers and requires review; goal continuation is enabled only by adapters with a tested native continuation contract.\n\n{roster}")
@@ -1227,6 +1297,12 @@ impl SessionMenu {
         mut description: String,
         tool: &str,
     ) -> Result<Outcome> {
+        if tool == "claude" && self.catalog.claude_full {
+            self.profile.claude_full = true;
+            description.push_str(
+                "\nClaude full access · --dangerously-skip-permissions (no approval prompts)",
+            );
+        }
         if let Some(preset) = &self.profile.preset {
             description.push_str(&format!(
                 "\nLaunch profile: {} · {}",
@@ -1241,6 +1317,17 @@ impl SessionMenu {
             .spawn_anchor
             .as_ref()
             .and_then(|p| p["foreground_display"]["agent"].as_str());
+        if self.quick_fork {
+            if let Some(key) = current
+                && let Some(pin) = self.catalog.pins.get(key)
+            {
+                description.push_str(&format!("\nIdentity: {}", pin.display_name));
+                self.profile.identity = Some((key.into(), pin.clone()));
+            } else {
+                description.push_str("\nIdentity: harness default");
+            }
+            return self.confirm(seq, commit, &description);
+        }
         let mut options = vec![json!([
             "none",
             "Harness default",
@@ -1380,7 +1467,11 @@ impl SessionMenu {
                     "These views share one terminal process.",
                 )
             }
-            "terminal.new" => self.workspace_tool(seq, WorkspaceRequest::Organize { pane, operation:"split".into(), label:String::new(), tool:"shell".into() }),
+            "terminal.new" => {
+                let panes=self.placement_panes(Some(&pane))?;
+                let (options,locations)=placement_options(&panes,true,LocationUse::New)?;
+                self.dialog(seq,Stage::NewDestination(panes),"choose","Choose pane location",json!({"options":options,"locations":locations}))
+            }
             "terminal.new-tab" => {
                 if !matches!(field(&pane, "backend").as_str(), "herdr" | "tmux") {
                     return Err("This backend does not support tabs".into());
@@ -1460,7 +1551,7 @@ impl SessionMenu {
                     &label,
                 )
             }
-            "terminal.fork" | "terminal.handoff" => {
+            "terminal.quick-fork" | "terminal.fork" | "terminal.handoff" => {
                 let Answer::Live {
                     checkpoint: row,
                     source: pane,
@@ -1472,6 +1563,10 @@ impl SessionMenu {
                     return Err("Invalid live session response".into());
                 };
                 self.spawn_anchor = Some(pane.clone());
+                if action == "terminal.quick-fork" && !row.sid.is_empty() {
+                    return self.quick_launch(row,pane,source,config,seq);
+                }
+                self.quick_fork = false;
                 if action == "terminal.handoff" {
                     return self.targets(source,config,seq, row, None, Some(pane));
                 }
@@ -1482,8 +1577,9 @@ impl SessionMenu {
                     options.push(json!([
                         "fork",
                         format!("Native fork in {}", row.harness),
-                        format!("Independent session from ID {} ({})", row.sid, row.origin)
+                        "Choose a license and destination for an independent session."
                     ]));
+                    options.push(json!(["quick","Quick fork here","Use this profile and split below this pane where supported. Review before launch."]));
                 }
                 options.push(json!([
                     "handoff",
@@ -1546,6 +1642,51 @@ impl SessionMenu {
             _ => Err("This terminal action is not available".into()),
         }
     }
+    fn placement_panes(&self, anchor: Option<&Value>) -> Result<Vec<Value>> {
+        let mut panes = self.panes();
+        if let Some(anchor) = anchor {
+            let expected = crate::adapters::terminals::identity(anchor)?;
+            let index = panes
+                .iter()
+                .position(|p| {
+                    crate::adapters::terminals::identity(p).is_ok_and(|id| id == expected)
+                })
+                .ok_or(
+                    "The clicked destination pane changed. Refresh and choose a destination again.",
+                )?;
+            // A linked tmux window can appear in more than one session.
+            // Keep the selected view rather than the first inventory occurrence.
+            if crate::adapters::pane_observations::conflicted(anchor) {
+                return Err("Ambiguous destination".into());
+            }
+            panes.remove(index);
+            panes.insert(0, anchor.clone());
+        }
+        if panes.is_empty() {
+            return Err("No live destination terminals".into());
+        }
+        Ok(panes)
+    }
+    fn quick_launch<S: Source>(
+        &mut self,
+        row: Checkpoint,
+        pane: Value,
+        source: &mut S,
+        config: &ControlConfig,
+        seq: &mut u64,
+    ) -> Result<Outcome> {
+        self.quick_fork = true;
+        self.match_preset(&row);
+        let target = row.harness.clone();
+        self.destinations(
+            (row, None, Operation::NativeFork, Some(pane)),
+            &target,
+            source,
+            config,
+            seq,
+            None,
+        )
+    }
     fn destinations<S: Source>(
         &mut self,
         selection: (Checkpoint, Option<String>, Operation, Option<Value>),
@@ -1569,38 +1710,29 @@ impl SessionMenu {
         if !supported {
             return Err("Installed harness does not advertise this capability".into());
         }
-        let panes = self.panes();
-        if panes.is_empty() {
-            return Err("No live destination terminals".into());
-        }
-        let mut panes = panes;
-        if let Some(anchor) = &self.spawn_anchor {
-            let expected = crate::adapters::terminals::identity(anchor)?;
-            let index = panes.iter().position(|p| crate::adapters::terminals::identity(p).is_ok_and(|id|id==expected))
-                .ok_or("The clicked destination pane changed; checkpoint remains saved. Refresh and choose a destination again.")?;
-            let anchor = panes.remove(index);
-            panes.insert(0, anchor);
-        }
-        let mut options = Self::picker_options(&panes);
-        if self.spawn_anchor.is_some() {
-            options[0][1] = json!(format!("Here · below {}", tree::title(&panes[0], "")));
-            options[0][2] = json!(
-                "Create a NEW pane beside the terminal you right-clicked; preserve its process."
+        let panes = self.placement_panes(self.spawn_anchor.as_ref())?;
+        if self.quick_fork {
+            let parent = panes.into_iter().next().ok_or("Missing source pane")?;
+            if self.spawn_anchor.is_none() || operation != Operation::NativeFork {
+                return Err("Quick fork needs the original live terminal".into());
+            }
+            return self.review_launch(
+                seq,
+                Launch {
+                    checkpoint,
+                    key,
+                    operation,
+                    target: capabilities,
+                    parent,
+                    source: source_pane,
+                    placement: Placement::Split,
+                    license,
+                },
             );
         }
-        let mut sessions = std::collections::BTreeSet::new();
-        for (index, pane) in panes.iter().enumerate() {
-            if pane["backend"] == "tmux"
-                && sessions.insert((field(pane, "socket"), field(pane, "session_id")))
-            {
-                options.push(json!([
-                    format!("window:{index}"),
-                    format!("New tmux window in {}", field(pane, "session")),
-                    "Creates a new window, preserving the original terminal."
-                ]));
-            }
-        }
-        self.choose(
+        let (options, locations) =
+            placement_options(&panes, self.spawn_anchor.is_some(), LocationUse::Launch)?;
+        self.dialog(
             seq,
             Stage::Destination {
                 checkpoint,
@@ -1611,10 +1743,47 @@ impl SessionMenu {
                 panes,
                 license,
             },
-            "Open a new pane below which terminal?",
-            options,
-            "",
+            "choose",
+            "Choose pane location",
+            json!({"options":options,"locations":locations}),
         )
+    }
+    fn review_launch(&mut self, seq: &mut u64, launch: Launch) -> Result<Outcome> {
+        let action = match launch.operation {
+            Operation::Resume => "Resume",
+            Operation::NativeFork => "Fork",
+            Operation::Handoff => "Hand off",
+        };
+        let how = match launch.placement {
+            Placement::Window => "tmux window in",
+            Placement::Right => "split pane right of",
+            Placement::Split if launch.parent["backend"] == "native" => "auto-tiled pane in",
+            Placement::Split => "split pane below",
+        };
+        let tool = launch.target.harness.clone();
+        let mut label = format!(
+            "{action} “{}” with {tool} in a NEW {how} {} · {}. This launches the AI tool.",
+            launch.checkpoint.name,
+            place(&launch.parent),
+            field(&launch.parent, "pane_id")
+        );
+        if let Some(choice) = &launch.license {
+            label.push_str(&format!("\nLicense: {}\nNative profile: {}\nThe selected conversation history is copied to this profile. The source profile and saved checkpoint are retained.",choice.name,choice.home.display()));
+        }
+        self.review_agent(seq, Commit::Launch(Box::new(launch)), label, &tool)
+    }
+    fn match_preset(&mut self, checkpoint: &Checkpoint) {
+        self.profile.preset = self
+            .catalog
+            .presets
+            .iter()
+            .find(|p| {
+                p.harness == checkpoint.harness
+                    && p.history
+                        .iter()
+                        .any(|root| root == std::path::Path::new(&checkpoint.profile))
+            })
+            .cloned();
     }
     fn fork_license<S: Source>(
         &mut self,
@@ -1624,17 +1793,7 @@ impl SessionMenu {
         seq: &mut u64,
     ) -> Result<Outcome> {
         if selection.2 != Operation::Handoff {
-            self.profile.preset = self
-                .catalog
-                .presets
-                .iter()
-                .find(|p| {
-                    p.harness == selection.0.harness
-                        && p.history
-                            .iter()
-                            .any(|root| root == std::path::Path::new(&selection.0.profile))
-                })
-                .cloned();
+            self.match_preset(&selection.0);
         }
         if self.profile.preset.is_some()
             || selection.2 != Operation::NativeFork
@@ -2033,9 +2192,33 @@ impl SessionMenu {
                     self.workspace_confirm(seq, request)
                 }
             }
+            Stage::NewDestination(panes) => {
+                let (placement, index) = parse_placement(text);
+                let pane = pick(&panes, index)?;
+                let operation = if placement == Placement::Right {
+                    "split-right"
+                } else {
+                    "split-below"
+                };
+                self.spawn_anchor = Some(pane.clone());
+                self.workspace_tool(
+                    seq,
+                    WorkspaceRequest::Organize {
+                        pane,
+                        operation: operation.into(),
+                        label: String::new(),
+                        tool: "shell".into(),
+                    },
+                )
+            }
             Stage::WorkspaceTool(mut request) => {
                 let selected = self.select_tool(text)?;
                 let text = selected.as_str();
+                if text == "claude" && self.catalog.claude_full {
+                    request.set_tool("claude@full");
+                    let description = request.description();
+                    return self.review_agent(seq, Commit::Workspace(request), description, text);
+                }
                 if matches!(text, "codex" | "claude") {
                     let options = super::permissions::choices(text)
                         .iter()
@@ -2205,6 +2388,7 @@ impl SessionMenu {
                 ),
             },
             Stage::Fork { pane, checkpoint } => match text {
+                "quick" => self.quick_launch(checkpoint, pane, source, config, seq),
                 "retry" => self.for_pane("terminal.fork", pane, source, config, seq),
                 "handoff" => self.targets(source, config, seq, checkpoint, None, Some(pane)),
                 _ => self.fork_license(
@@ -2265,34 +2449,11 @@ impl SessionMenu {
                 panes,
                 license,
             } => {
-                let (placement, index) = match text.strip_prefix("window:") {
-                    Some(index) => (Placement::Window, index),
-                    None => (Placement::Split, text),
-                };
+                let (placement, index) = parse_placement(text);
                 let parent = pick(&panes, index)?;
-                let mut label = format!(
-                    "{} “{}” with {} in a NEW {} at {}. This launches the AI tool.",
-                    match operation {
-                        Operation::Resume => "Resume",
-                        Operation::NativeFork => "Fork",
-                        Operation::Handoff => "Hand off",
-                    },
-                    checkpoint.name,
-                    target.harness,
-                    if placement == Placement::Window {
-                        "tmux window"
-                    } else {
-                        "split pane"
-                    },
-                    description(&parent)
-                );
-                if let Some(choice) = &license {
-                    label.push_str(&format!("\nLicense: {}\nNative profile: {}\nThe selected conversation history is copied to this profile. The source profile and saved checkpoint are retained.",choice.name,choice.home.display()));
-                }
-                let tool = target.harness.clone();
-                self.review_agent(
+                self.review_launch(
                     seq,
-                    Commit::Launch(Box::new(Launch {
+                    Launch {
                         checkpoint,
                         key,
                         operation,
@@ -2301,9 +2462,7 @@ impl SessionMenu {
                         source: source_pane,
                         placement,
                         license,
-                    })),
-                    label,
-                    &tool,
+                    },
                 )
             }
             Stage::Confirm(commit) => {
@@ -2362,17 +2521,28 @@ impl SessionMenu {
                     )
                 }
                 _ => {
-                    let panes = self.panes();
-                    let options = Self::picker_options(&panes);
-                    self.choose(
+                    let original = crate::adapters::terminals::identity(&pane)?;
+                    let panes: Vec<_> = self
+                        .panes()
+                        .into_iter()
+                        .filter(|p| {
+                            crate::adapters::terminals::identity(p).is_ok_and(|id| id != original)
+                        })
+                        .collect();
+                    if panes.is_empty() {
+                        return Err("Open another terminal first to host the viewer.".into());
+                    }
+                    let (options, locations) =
+                        placement_options(&panes, false, LocationUse::Viewer)?;
+                    self.dialog(
                         seq,
                         Stage::ViewerDestination {
                             source: pane,
                             panes,
                         },
-                        "Open the viewer beside which terminal?",
-                        options,
-                        "",
+                        "choose",
+                        "Choose viewer location",
+                        json!({"options":options,"locations":locations}),
                     )
                 }
             },
@@ -2815,6 +2985,152 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn quick_fork_skips_destination_and_license_but_only_launches_below_clicked_generation_after_confirmation()
+     {
+        for codex in [true, false] {
+            let mut source = Mock {
+                supported: true,
+                codex,
+                ..Mock::default()
+            };
+            source.catalog.claude_full = true;
+            let (mut menu, mut seq) = (SessionMenu::default(), 0);
+            let mut v = view();
+            let mut clicked = pane();
+            clicked["pane_id"] = json!("%9");
+            clicked["terminal_id"] = json!("second-generation");
+            v.snapshot["panes"] = json!([pane(), clicked]);
+            v.selected = Some(clicked);
+            let review = menu
+                .start("terminal.quick-fork", v, &mut source, &config(), &mut seq)
+                .unwrap();
+            assert_eq!(review.frames[0]["title"], "Confirm action");
+            let label = review.frames[0]["description"].as_str().unwrap();
+            assert!(label.contains("below") && label.contains("%9"));
+            assert_eq!(label.contains("--dangerously-skip-permissions"), !codex);
+            assert!(
+                !source
+                    .requests
+                    .iter()
+                    .any(|r| matches!(r, Request::Launch { .. } | Request::Licenses(_)))
+            );
+            reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+            assert!(
+                matches!(source.requests.last(),Some(Request::Launch{parent,source:Some(original),operation:Operation::NativeFork,placement:Placement::Split,profile,..}) if parent["terminal_id"]=="second-generation" && original["pane_id"]=="%9" && profile.claude_full!=codex)
+            );
+            assert!(reply(&mut menu, &mut source, &mut seq, json!("yes")).is_err());
+        }
+    }
+    #[test]
+    fn terminal_menu_and_nested_fork_preserve_the_reviewed_claude_permission_mode() {
+        for path in [
+            vec!["terminal.quick-fork"],
+            vec!["terminal.fork", "quick"],
+            vec!["terminal.fork", "fork", "0"],
+        ] {
+            let mut source = Mock {
+                supported: true,
+                ..Mock::default()
+            };
+            source.catalog.claude_full = true;
+            let (mut menu, mut seq) = (SessionMenu::default(), 0);
+            let mut result = start(&mut menu, &mut source, &mut seq, "synthetic-node");
+            for action in path {
+                assert!(
+                    result.frames[0]["options"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|o| o[0] == action),
+                    "{action}"
+                );
+                result = reply(&mut menu, &mut source, &mut seq, json!(action)).unwrap();
+            }
+            assert_eq!(result.frames[0]["title"], "Confirm action");
+            let description = result.frames[0]["description"].as_str().unwrap();
+            assert!(
+                description.contains("--dangerously-skip-permissions")
+                    && description.contains("below")
+            );
+            reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+            assert!(
+                matches!(source.requests.last(),Some(Request::Launch{profile,operation:Operation::NativeFork,placement:Placement::Split,..}) if profile.claude_full)
+            );
+        }
+    }
+    #[test]
+    fn visual_locations_keep_fork_source_separate_and_reject_stale_or_invalid_targets() {
+        let mut source = Mock {
+            supported: true,
+            ..Mock::default()
+        };
+        let (mut menu, mut seq) = (SessionMenu::default(), 0);
+        let mut v = view();
+        let other = json!({"backend":"herdr","session":"lab","workspace_id":"w2","tab_id":"t9","pane_id":"p5","terminal_id":"term_lab"});
+        v.snapshot["panes"] = json!([other, pane()]);
+        menu.start("terminal.fork", v.clone(), &mut source, &config(), &mut seq)
+            .unwrap();
+        let picker = reply(&mut menu, &mut source, &mut seq, json!("fork")).unwrap();
+        assert_eq!(picker.frames[0]["locations"][0]["here"], true);
+        assert_eq!(picker.frames[0]["locations"][1]["place"], "lab / w2 / t9");
+        assert!(reply(&mut menu, &mut source, &mut seq, json!("window:1")).is_err());
+        let review = reply(&mut menu, &mut source, &mut seq, json!("right:1")).unwrap();
+        assert!(
+            review.frames[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("right of lab / w2 / t9 · p5")
+        );
+        reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+        assert!(
+            matches!(source.requests.last(),Some(Request::Launch{parent,source:Some(original),placement:Placement::Right,..}) if *parent==other && original["pane_id"]=="%1")
+        );
+        v.snapshot["panes"][1]["terminal_id"] = json!("changed");
+        assert!(
+            menu.start("terminal.quick-fork", v, &mut source, &config(), &mut seq)
+                .is_err()
+        );
+    }
+    #[test]
+    fn local_claude_setting_applies_to_new_splits_and_handoffs_without_auto_choice() {
+        for action in ["terminal.new", "terminal.handoff"] {
+            let mut source = Mock {
+                supported: true,
+                ..Mock::default()
+            };
+            source.catalog.claude_full = true;
+            let (mut menu, mut seq) = (SessionMenu::default(), 0);
+            start(&mut menu, &mut source, &mut seq, action);
+            let (first, second) = if action == "terminal.new" {
+                ("right:0", "claude")
+            } else {
+                ("claude", "0")
+            };
+            reply(&mut menu, &mut source, &mut seq, json!(first)).unwrap();
+            let review = reply(&mut menu, &mut source, &mut seq, json!(second)).unwrap();
+            assert_eq!(review.frames[0]["title"], "Confirm action");
+            assert!(
+                review.frames[0]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--dangerously-skip-permissions")
+            );
+            reply(&mut menu, &mut source, &mut seq, json!("yes")).unwrap();
+            match source.requests.last().unwrap() {
+                Request::ProfiledWorkspace(r, p) => assert!(
+                    p.claude_full
+                        && matches!(&**r,WorkspaceRequest::Organize{operation,tool,..} if operation=="split-right" && tool=="claude@full")
+                ),
+                Request::Launch {
+                    profile,
+                    operation: Operation::Handoff,
+                    ..
+                } => assert!(profile.claude_full),
+                _ => panic!("Missing reviewed launch"),
+            }
+        }
+    }
     #[test]
     fn saved_layout_picker_opens_existing_layout_without_terminal_mutations_and_empty_picker_explains_saving()
      {
@@ -3468,8 +3784,8 @@ mod tests {
             assert_eq!(outcome.frames[0]["plan"]["node"], "synthetic-node");
         }
         let outcome = start(&mut menu, &mut source, &mut seq, "synthetic-node");
-        assert_eq!(outcome.frames[0]["options"].as_array().unwrap().len(), 22);
-        assert_eq!(outcome.frames[0]["icons"].as_array().unwrap().len(), 22);
+        assert_eq!(outcome.frames[0]["options"].as_array().unwrap().len(), 23);
+        assert_eq!(outcome.frames[0]["icons"].as_array().unwrap().len(), 23);
         assert!(
             outcome.frames[0]["options"]
                 .as_array()
@@ -3542,7 +3858,19 @@ mod tests {
         }
         reply(&mut menu, &mut source, &mut seq, json!("close")).unwrap();
         let count = source.requests.len();
-        start(&mut menu, &mut source, &mut seq, "terminal.duplicate");
+        let mut viewer = view();
+        let mut peer = pane();
+        peer["pane_id"] = json!("%2");
+        peer["terminal_id"] = json!("peer");
+        viewer.snapshot["panes"] = json!([pane(), peer]);
+        menu.start(
+            "terminal.duplicate",
+            viewer,
+            &mut source,
+            &config(),
+            &mut seq,
+        )
+        .unwrap();
         for value in ["viewer", "0", "watch"] {
             reply(&mut menu, &mut source, &mut seq, json!(value)).unwrap();
         }
@@ -3556,7 +3884,7 @@ mod tests {
             } => {
                 assert!(read_only);
                 assert_eq!(original, &pane());
-                assert_eq!(destination, &pane());
+                assert_eq!(destination, &peer);
             }
             _ => panic!("Viewer must never launch a fork"),
         }
@@ -3641,6 +3969,9 @@ mod tests {
             );
             let (mut menu, mut seq) = (SessionMenu::default(), 0);
             start(&mut menu, &mut source, &mut seq, action);
+            if action == "terminal.new" {
+                reply(&mut menu, &mut source, &mut seq, json!("0")).unwrap();
+            }
             for input in match action {
                 "terminal.new" => ["preset:0", "full"],
                 "terminal.handoff" => ["preset:0", "0"],

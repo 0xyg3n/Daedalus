@@ -277,6 +277,27 @@
       "quick": ""
     },
     {
+      "id": "terminal.quick-fork",
+      "key": "quick-fork",
+      "page": 1,
+      "group": "Terminal actions",
+      "title": "Quick fork here",
+      "note": "Split below this agent in its current tab where supported. Review before launch.",
+      "icon": "fork",
+      "effects": [
+        "launch",
+        "confirm",
+        "target"
+      ],
+      "aliases": [
+        "quick fork"
+      ],
+      "context": "Quick fork here",
+      "context_note": "Keep this profile and split here. Review before launching.",
+      "listed": false,
+      "quick": ""
+    },
+    {
       "id": "terminal.fork",
       "key": "fork",
       "page": 1,
@@ -1385,6 +1406,7 @@
     "checkpoint.save",
     "checkpoint.save-open",
     "checkpoint.open-here",
+    "terminal.quick-fork",
     "terminal.fork",
     "terminal.handoff",
     "terminal.duplicate",
@@ -1404,7 +1426,8 @@
     "terminal.attach": "Attach",
     "terminal.watch": "Watch",
     "checkpoint.save": "Checkpoint",
-    "terminal.fork": "Fork",
+    "terminal.quick-fork": "Quick fork",
+    "terminal.fork": "Fork…",
     "terminal.duplicate": "Duplicate",
     "terminal.pin": "Pin",
     "telegram.route": "Telegram"

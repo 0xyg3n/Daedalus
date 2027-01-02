@@ -71,6 +71,21 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         "Terminal",
         true,
     ));
+    if let Some(node) = ui.terminal_node(target).filter(|n| n.is_agent()) {
+        let local = node.backend == "native";
+        rows.push(item(
+            "terminal.quick-fork",
+            if local {
+                "Quick fork · same workspace"
+            } else {
+                "Quick fork ↓ below this pane"
+            },
+            "Keep this profile and split here. Review before launching.",
+            "",
+            "Terminal",
+            !node.conflicted,
+        ));
+    }
     rows.push(item(
         "fullscreen",
         if ui.fullscreen_from.is_some() {
@@ -142,6 +157,7 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         if matches!(
             action.id.as_str(),
             "terminal.attach"
+                | "terminal.quick-fork"
                 | "terminal.watch"
                 | "checkpoint.save"
                 | "checkpoint.save-open"
@@ -181,14 +197,6 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
             .zip(original)
             .is_some_and(|(a, b)| a.parent == b.parent);
     rows.push(item(
-        "swap",
-        "Swap with focused pane",
-        "Exchange positions within this Tetris tab.",
-        "",
-        "Workspace view",
-        same && ui.view == View::Map,
-    ));
-    rows.push(item(
         "native-swap",
         "Swap real Herdr panes",
         "Exchange real pane positions on the same Herdr tab.",
@@ -197,59 +205,9 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
         same && selected.is_some_and(|n| n.backend == "herdr")
             && original.is_some_and(|n| n.backend == "herdr"),
     ));
-    let can_split = crate::map::can_compare(ui);
     rows.push(item(
-        "columns",
-        "Split workspaces side by side",
-        "Click a half, then a workspace number to choose its workspace.",
-        "",
-        "Workspace view",
-        can_split,
-    ));
-    rows.push(item(
-        "rows",
-        "Split workspaces above / below",
-        "Show two workspaces with a horizontal divider.",
-        "",
-        "Workspace view",
-        can_split,
-    ));
-    let split = matches!(ui.map.split.as_str(), "columns" | "rows");
-    rows.push(item(
-        "rotate",
-        "Rotate workspace split",
-        "Change between side by side and stacked halves.",
-        "",
-        "Workspace view",
-        split,
-    ));
-    rows.push(item(
-        "halves",
-        "Swap workspace halves",
-        "Move the two workspaces to opposite halves.",
-        "",
-        "Workspace view",
-        split,
-    ));
-    rows.push(item(
-        "single",
-        "Single workspace",
-        "Return to one workspace without losing pane arrangements.",
-        "",
-        "Workspace view",
-        split,
-    ));
-    rows.push(item(
-        "fit",
-        "Fit / reset Tetris panes",
-        "Restore this tab's native layout, or fit every pane.",
-        "",
-        "Workspace view",
-        true,
-    ));
-    rows.push(item(
-        "map",
-        "Open Tetris",
+        "desk",
+        "Open Desk",
         "Show fitted pane layouts.",
         "F4",
         "Workspace view",
@@ -301,27 +259,9 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
             "Workspace view",
         ),
         (
-            "balance",
-            "Equal workspace halves",
-            "Give each workspace half of the available screen.",
-            "Workspace view",
-        ),
-        (
-            "grow",
-            "More space for this workspace",
-            "Increase the clicked workspace's share by ten percent.",
-            "Workspace view",
-        ),
-        (
-            "shrink",
-            "Less space for this workspace",
-            "Decrease the clicked workspace's share by ten percent.",
-            "Workspace view",
-        ),
-        (
             "layout.save",
             "Save current layout…",
-            "Save Tetris positions, workspace halves and view preferences privately.",
+            "Save the current layout and view preferences privately.",
             "Layouts",
         ),
         (
@@ -337,14 +277,7 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
             "More",
         ),
     ] {
-        rows.push(item(
-            id,
-            label,
-            note,
-            "",
-            group,
-            !matches!(id, "balance" | "grow" | "shrink") || split,
-        ));
+        rows.push(item(id, label, note, "", group, true));
     }
     let order = [
         "Terminal",
@@ -378,14 +311,7 @@ fn actions(ui: &Ui, target: &str, focused: &str) -> Vec<Action> {
                     "Use Type in pane or Watch for this native terminal."
                 }
                 "copy" => "Select text in this pane first with Shift+drag, then copy.",
-                "swap" => "Select a different pane in this same Tetris tab first.",
                 "native-swap" => "Requires two different Herdr panes in the same native tab.",
-                "columns" | "rows" => {
-                    "Open another live workspace or tab before comparing two groups."
-                }
-                "rotate" | "halves" | "single" | "balance" | "grow" | "shrink" => {
-                    "Compare two workspaces first, then adjust their halves."
-                }
                 "checkpoint.open-here" => {
                     "Save a checkpoint first; it will then appear in this picker."
                 }
@@ -411,7 +337,7 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
         .find(|n| n.id == target)
         .is_some_and(|n| n.children || ui.snapshot.tree.iter().any(|child| child.parent == n.id));
     let tree = ui.view == View::Tree;
-    [
+    let mut rows: Vec<_> = [
         (
             "project.review",
             "Project · Git review",
@@ -429,9 +355,9 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
             true,
         ),
         (
-            "map",
-            "Open this branch in Tetris",
-            "Show this workspace or tab's panes; F4 opens Tetris.",
+            "desk",
+            "Open this branch in Desk",
+            "Show this workspace or tab's panes; F4 opens Desk.",
             "F4",
             "Navigation",
             live,
@@ -501,22 +427,6 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
             live,
         ),
         (
-            "columns",
-            "Compare workspaces side by side",
-            "Open this branch's Tetris with another workspace beside it.",
-            "",
-            "Workspace view",
-            live && crate::map::can_compare(ui),
-        ),
-        (
-            "rows",
-            "Compare workspaces above / below",
-            "Open this branch's Tetris with another workspace below it.",
-            "",
-            "Workspace view",
-            live && crate::map::can_compare(ui),
-        ),
-        (
             "layout.save",
             "Save current layout…",
             "Save the current arrangement and view preferences privately.",
@@ -558,13 +468,30 @@ fn scope_actions(ui: &Ui, target: &str, anchor: &str) -> Vec<Action> {
         } else {
             note.into()
         },
-        icon: if id == "map" { "workspaces" } else { "pane" }.into(),
+        icon: if id == "desk" { "workspaces" } else { "pane" }.into(),
         key: key.into(),
         group,
         enabled,
         danger: false,
     })
-    .collect()
+    .collect();
+    if let Some(node) = ui
+        .terminal_node(anchor)
+        .filter(|n| n.is_agent() && !n.conflicted)
+    {
+        let pane = crate::map::pane_identity(node);
+        for mut action in actions(ui, anchor, anchor).into_iter().filter(|a| {
+            matches!(
+                a.id.as_str(),
+                "terminal.quick-fork" | "terminal.fork" | "terminal.handoff"
+            )
+        }) {
+            action.label = format!("{pane} · {}", action.label);
+            action.group = "Session";
+            rows.push(action);
+        }
+    }
+    rows
 }
 pub fn show(ui: &mut Ui, target: &str, x: u16, y: u16) {
     if ui.page != WORKSPACES {
@@ -740,8 +667,13 @@ fn filtered(menu: &Menu) -> Vec<usize> {
             .iter()
             .enumerate()
             .filter_map(|(i, a)| {
-                (menu.category.is_empty() || menu.category == a.group || !menu.query.is_empty())
-                    .then_some(i)
+                (menu.category.is_empty()
+                    || menu.category == a.group
+                    || !menu.query.is_empty()
+                    || (menu.category == "Session" && a.id == "terminal.quick-fork")
+                    || (menu.category == "Terminal"
+                        && matches!(a.id.as_str(), "terminal.fork" | "terminal.handoff")))
+                .then_some(i)
             })
             .collect();
     }
@@ -898,12 +830,48 @@ pub fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) {
             menu.category_hits.push((r, group.clone()));
         }
     }
-    let list = Rect::new(
+    let mut list = Rect::new(
         inner.x,
         inner.y + 3,
         inner.width,
         inner.height.saturating_sub(6),
     );
+    // Hover and keyboard navigation both preview the anchored action.
+    if list.width >= 76
+        && list.height >= 6
+        && let Some(row) = rows.get(menu.selected).map(|i| &menu.actions[*i])
+        && let Some(node) = ui.terminal_node(&menu.anchor)
+        && node.terminal_identity_key() == menu.anchor_key
+        && let Some(direction) = match row.id.as_str() {
+            "terminal.quick-fork"
+            | "terminal.new"
+            | "terminal.fork"
+            | "terminal.handoff"
+            | "checkpoint.open-here"
+            | "checkpoint.save-open" => Some("below"),
+            action => action.strip_prefix("terminal.shell-"),
+        }
+    {
+        let w = list.width / 2;
+        list.width -= w;
+        let map = Rect::new(list.right() + 1, list.y + 1, w - 1, list.height - 1);
+        let direction = if node.backend == "native" {
+            "auto"
+        } else {
+            direction
+        };
+        let how = if direction == "auto" {
+            "In workspace".to_owned()
+        } else {
+            format!("Split {direction}")
+        };
+        f.render_widget(
+            Paragraph::new(format!(" {how} · {}", crate::map::pane_identity(node)))
+                .style(theme.fg(Tone::Accent)),
+            Rect::new(map.x, list.y, map.width, 1),
+        );
+        crate::view::placement::preview(f, ui, map, node, direction, None);
+    }
     let window = Window::following(rows.len(), list.height as usize, menu.selected);
     for (display, &index) in rows
         .iter()
@@ -1047,7 +1015,7 @@ fn activate(ui: &mut Ui) -> Step {
     if (!menu.group_target || !menu.anchor.is_empty())
         && (stale(&menu.anchor, &menu.anchor_key)
             || menu.group_target && !ui.within_scope(&menu.anchor, &menu.target))
-        || matches!(id.as_str(), "swap" | "native-swap")
+        || matches!(id.as_str(), "native-swap")
             && (stale(&menu.focused, &menu.focused_key)
                 || ui
                     .terminal_node(&menu.anchor)
@@ -1081,7 +1049,7 @@ fn activate(ui: &mut Ui) -> Step {
         "workspace.orchestrate" | "project.review" => {
             return Step::Send(crate::terminal_request(ui, &id, &menu.anchor));
         }
-        "map" => return crate::open_map_scope(ui, &menu.target),
+        "desk" => return crate::open_desk_scope(ui, &menu.target),
         "tree" => {
             crate::switch_view(ui, View::Tree);
             ui.reveal(&menu.target);
@@ -1127,30 +1095,6 @@ fn activate(ui: &mut Ui) -> Step {
         ui.reveal(&menu.anchor);
     }
     match id.as_str() {
-        "columns" | "rows" => {
-            crate::map::arrangement(ui, &id);
-            crate::switch_view(ui, View::Map)
-        }
-        "balance" | "grow" | "shrink" => {
-            crate::map::arrangement(ui, &id);
-            Step::Continue
-        }
-        "rotate" => {
-            crate::map::arrangement(ui, "rotate");
-            Step::Continue
-        }
-        "halves" => {
-            crate::map::arrangement(ui, "swap");
-            Step::Continue
-        }
-        "single" => {
-            crate::map::arrangement(ui, "off");
-            Step::Continue
-        }
-        "fit" => {
-            crate::map::reset(ui);
-            crate::switch_view(ui, View::Map)
-        }
         "cube" => crate::switch_view(ui, View::Cube),
         "fullscreen" => {
             if ui.view == View::Map {
@@ -1162,11 +1106,6 @@ fn activate(ui: &mut Ui) -> Step {
             let mut request = crate::terminal_request(ui, "terminal.swap", &menu.focused);
             request["peer"] = serde_json::json!(menu.anchor);
             Step::Send(request)
-        }
-        "swap" => {
-            crate::map::swap(ui, &menu.target, &menu.focused);
-            ui.reveal(&menu.focused);
-            Step::Continue
         }
         "menu" => Step::Send(crate::terminal_request(ui, &menu.target, &menu.target)),
         "terminal.attach" | "terminal.watch" => {
@@ -1339,7 +1278,35 @@ mod tests {
         activate(ui)
     }
     #[test]
-    fn group_menu_opens_its_own_map_and_rejects_replacement_mutation_targets() {
+    fn quick_fork_is_bound_to_the_clicked_agent_even_when_another_is_selected() {
+        let mut ui = fixture();
+        ui.reveal("a");
+        open_b(&mut ui);
+        let menu = ui.context.as_mut().unwrap();
+        for category in ["Terminal", "Session"] {
+            menu.category = category.into();
+            let ids: Vec<_> = filtered(menu)
+                .iter()
+                .map(|&i| menu.actions[i].id.as_str())
+                .collect();
+            for action in ["terminal.quick-fork", "terminal.fork", "terminal.handoff"] {
+                assert_eq!(ids.iter().filter(|&&id| id == action).count(), 1);
+            }
+            assert!(!ids.contains(&"map"));
+        }
+        let Step::Send(req) = run(&mut ui, "terminal.quick-fork") else {
+            panic!("missing quick fork")
+        };
+        assert_eq!(req["action"], "terminal.quick-fork");
+        assert_eq!(req["node"], "b");
+        open_b(&mut ui);
+        query(&mut ui, "Quick fork");
+        ui.snapshot.tree[1].terminal_key = "replacement".into();
+        assert!(matches!(activate(&mut ui), Step::Continue));
+        assert!(ui.status_error);
+    }
+    #[test]
+    fn group_menu_opens_its_own_desk_and_rejects_replacement_mutation_targets() {
         let mut ui = fixture();
         ui.view = View::Tree;
         ui.snapshot.tree.push(Node {
@@ -1352,15 +1319,22 @@ mod tests {
         show(&mut ui, "tab", 2, 3);
         assert!(ui.context.as_ref().unwrap().group_target);
         assert_eq!(ui.context.as_ref().unwrap().anchor, "a");
+        query(&mut ui, "Quick fork");
+        let Step::Send(request) = activate(&mut ui) else {
+            panic!("expected a fork from the displayed agent")
+        };
+        assert_eq!(request["node"], "a");
+        assert_eq!(request["action"], "terminal.quick-fork");
+        show(&mut ui, "tab", 2, 3);
         query(&mut ui, "New shell here");
         ui.snapshot.tree.retain(|n| n.id != "a");
         assert!(matches!(activate(&mut ui), Step::Continue));
         assert!(ui.status_error);
         assert_eq!(ui.view, View::Tree);
         show(&mut ui, "tab", 2, 3);
-        query(&mut ui, "Open this branch in Tetris");
+        query(&mut ui, "Open this branch in Desk");
         assert!(matches!(activate(&mut ui), Step::Continue));
-        assert_eq!(ui.view, View::Map);
+        assert_eq!(ui.view, View::Desk);
         assert_eq!(ui.selected_terminal().as_deref(), Some("b"));
     }
     #[test]
@@ -1418,70 +1392,8 @@ mod tests {
         }
     }
     #[test]
-    fn fit_uses_the_clicked_workspace_half_and_swap_actions_keep_their_targets() {
-        let mut ui = fixture();
-        ui.snapshot.tree[1].parent = "other-tab".into();
-        for id in ["tab", "other-tab"] {
-            ui.snapshot.tree.push(Node {
-                id: id.into(),
-                kind: "tab".into(),
-                ..Node::default()
-            });
-        }
-        crate::map::arrangement(&mut ui, "columns");
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 40)).unwrap();
-        terminal
-            .draw(|f| crate::map::draw(f, f.area(), &mut ui))
-            .unwrap();
-        let before_a = ui.map.cards.iter().find(|c| c.id == "a").unwrap().clone();
-        let button = ui
-            .tile_hits
-            .iter()
-            .find(|(_, i)| ui.tiles()[*i].id == "b")
-            .unwrap()
-            .0;
-        open(
-            &mut ui,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Right),
-                column: button.x + 1,
-                row: button.y + 1,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        query(&mut ui, "Fit / reset");
-        assert!(matches!(activate(&mut ui), Step::Continue));
-        assert!(ui.map.cards.iter().any(|c| c == &before_a));
-        assert!(!ui.map.cards.iter().any(|c| c.id == "b"));
-        terminal
-            .draw(|f| crate::map::draw(f, f.area(), &mut ui))
-            .unwrap();
-        let primary = ui.map.primary.clone();
-        let peer = ui.map.peer.clone();
-        let button = ui
-            .tile_hits
-            .iter()
-            .find(|(_, i)| ui.tiles()[*i].id == "b")
-            .unwrap()
-            .0;
-        open(
-            &mut ui,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Right),
-                column: button.x + 1,
-                row: button.y + 1,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        query(&mut ui, "Swap workspace halves");
-        assert!(matches!(activate(&mut ui), Step::Continue));
-        assert_eq!(ui.map.primary, peer);
-        assert_eq!(ui.map.peer, primary);
-    }
-    #[test]
     fn local_menu_actions_change_the_expected_view_or_preference_and_keep_terminal_identity() {
-        for id in ["theme", "options", "map", "cube", "fit", "fullscreen"] {
+        for id in ["theme", "options", "desk", "cube", "fullscreen"] {
             let mut ui = fixture();
             let palette = ui.theme.palette;
             let step = run(&mut ui, id);
@@ -1499,7 +1411,7 @@ mod tests {
                     assert!(matches!(step, Step::Continue));
                 }
                 "options" => assert!(ui.options.is_some()),
-                "map" | "fit" => assert_eq!(ui.view, View::Map),
+                "desk" => assert_eq!(ui.view, View::Desk),
                 "cube" => assert_eq!(ui.view, View::Cube),
                 "fullscreen" => {
                     assert_eq!(ui.view, View::Focus);
@@ -1522,28 +1434,6 @@ mod tests {
         };
         assert_eq!(request["node"], "a");
         assert_eq!(request["peer"], "b");
-        for (id, expected) in [
-            ("columns", "columns"),
-            ("rows", "rows"),
-            ("rotate", "rows"),
-            ("single", "off"),
-        ] {
-            let mut ui = fixture();
-            ui.snapshot.tree[1].parent = "other-tab".into();
-            ui.snapshot.tree.push(Node {
-                id: "tab".into(),
-                kind: "tab".into(),
-                ..Node::default()
-            });
-            ui.snapshot.tree.push(Node {
-                id: "other-tab".into(),
-                kind: "tab".into(),
-                ..Node::default()
-            });
-            crate::map::arrangement(&mut ui, "columns");
-            assert!(matches!(run(&mut ui, id), Step::Continue));
-            assert_eq!(ui.map.split, expected);
-        }
     }
     #[test]
     fn displayed_function_shortcuts_work_on_the_clicked_terminal_even_while_searching() {

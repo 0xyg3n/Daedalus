@@ -64,7 +64,7 @@ reviewed in the TUI. Workers never replay uncertain sends after restarting.
 
 | Command | Operations |
 | --- | --- |
-| `popup [--config-dir ABS]` | Open the workspace Tetris in a Herdr popup; F12 closes it |
+| `popup [--config-dir ABS]` | Open the workspace Desk in a Herdr popup; F12 closes it |
 | `herdr configure --file ABS [--key f12\|prefix+LETTER] [--apply]` | Preview or install the global Herdr popup shortcut, preserving unrelated settings. Use `herdr configure --help` for usage. Windows records the current executable path |
 | `daedalus` | Open the control panel; `setup` opens setup (`setup --cli` for prompts) |
 | `shell [--config-dir ABS] [--workspace NAME] [--name NAME] [--cwd ABS] [-- COMMAND ARGS…]` | Start and attach a persistent native terminal; Ctrl+] then D detaches |
@@ -761,9 +761,9 @@ Workspace selection recording is controlled by `ui.workspace_usage_recording` (d
 
 **Fork this agent** discovers the session ID automatically. **Switch harness…** opens a confirmed handoff with a private terminal excerpt in a new pane. The original keeps running.
 
-In the pane context menu, save a named checkpoint, save and open it in a new pane, or open an existing checkpoint beside the clicked pane. Launches use the existing fork/resume/handoff checks and an exact destination confirmation. F11 or a Tetris pane’s [+] button expands it; [Tetris] returns with its layout and input stream retained.
+In the pane context menu, save a named checkpoint, save and open it in a new pane, or open an existing checkpoint beside the clicked pane. Launches use the existing fork/resume/handoff checks and an exact destination confirmation. F11 expands the selected pane and returns to the layout when pressed again.
 
-In Tree, F4, Ctrl+Enter or a row double-click opens Tetris for that workspace, tab or pane. Shift+F10 and the Menu key open the selected row's context menu. Menu categories support Tab / Shift+Tab; typing searches every category. Tetris includes Tree, Actions, Shell+ and Fit controls where space allows, workspace half sizing, and saved-layout selection. Esc returns to Tree after detaching or clearing search as needed.
+In Tree, F4, Ctrl+Enter or a row double-click opens Desk for that workspace, tab or pane. Shift+F10 and the Menu key open the selected row's context menu. Menu categories support Tab / Shift+Tab; typing searches every category. Quick fork reviews a split below the selected agent. Fork this agent opens the custom destination picker after any license selection. Esc returns to Tree after detaching or clearing search as needed.
 
 The contextual bottom bar provides clickable shortcuts and hover explanations. F2 and right-click open the same action menu. F1 All keys stays visible when narrow windows hide secondary buttons. Dialog controls share the keyboard reply path; Show controls restores a hidden bar without sending text to an attached pane.
 

@@ -663,7 +663,7 @@ impl View {
             View::Tiles => "Tiles",
             View::Wall => "Wall",
             View::Cube => "Cube",
-            View::Map => "Tetris",
+            View::Map => "Desk",
             View::Focus => "Fullscreen",
         }
     }
@@ -685,7 +685,7 @@ impl View {
             View::Desk | View::Tiles | View::Wall | View::Cube | View::Map
         )
     }
-    pub const PRIMARY: [View; 2] = [View::Desk, View::Tree];
+    pub const PRIMARY: [View; 3] = [View::Desk, View::Tree, View::Cube];
     #[cfg(test)]
     pub const ALL: [View; 7] = [
         View::Tree,
@@ -1125,8 +1125,19 @@ impl Snapshot {
         counts
     }
 }
+#[derive(Clone, Debug, Deserialize)]
+pub struct Location {
+    pub key: String,
+    pub id: String,
+    pub title: String,
+    pub place: String,
+    pub here: bool,
+    pub native: bool,
+}
 #[derive(Default)]
 pub struct Dialog {
+    pub locations: Vec<Location>,
+    pub location_review: Option<ratatui::layout::Rect>,
     pub id: u64,
     pub mode: String,
     pub title: String,
@@ -1149,6 +1160,39 @@ pub struct Dialog {
     pub moved: Option<Instant>,
 }
 impl Dialog {
+    pub fn location(&self, index: usize) -> Option<(&str, usize, &Location)> {
+        let token = &self.options.get(index)?.0;
+        let (direction, number) = token.split_once(':').unwrap_or(("below", token));
+        let number = number.parse::<usize>().ok()?;
+        let location = self.locations.get(number)?;
+        Some((
+            if location.native { "auto" } else { direction },
+            number,
+            location,
+        ))
+    }
+    pub fn location_index(&self, number: usize, direction: &str) -> Option<usize> {
+        let id = if direction == "below" || direction == "auto" {
+            number.to_string()
+        } else {
+            format!("{direction}:{number}")
+        };
+        self.options.iter().position(|o| o.0 == id)
+    }
+    pub fn move_location(&mut self, delta: isize) {
+        let Some((dir, n, _)) = self.location(self.selected) else {
+            return;
+        };
+        let next = n.saturating_add_signed(delta).min(self.locations.len() - 1);
+        if next != n
+            && let Some(i) = self
+                .location_index(next, dir)
+                .or_else(|| self.location_index(next, "below"))
+        {
+            self.selected = i;
+        }
+    }
+
     pub fn cursor(&self) -> usize {
         use unicode_segmentation::UnicodeSegmentation;
         let at = self
@@ -1239,6 +1283,7 @@ impl Dialog {
             } else {
                 String::new()
             },
+            locations: serde_json::from_value(value["locations"].clone()).unwrap_or_default(),
             options: serde_json::from_value(value["options"].clone()).unwrap_or_default(),
             icons: serde_json::from_value(value["icons"].clone()).unwrap_or_default(),
             ..Self::default()
@@ -2570,7 +2615,7 @@ impl Ui {
         if let Some(view) = View::parse(&apply.mode) {
             // Old single-pane and tile bookmarks now open the same terminal in Desk.
             let view = match view {
-                View::Focus | View::Tiles => View::Desk,
+                View::Focus | View::Tiles | View::Map => View::Desk,
                 other => other,
             };
             if self.view != view {

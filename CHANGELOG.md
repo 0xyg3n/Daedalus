@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-beta.76
+
+- Quick fork opens a reviewed split below the selected agent in its own tab. Choose a pane and preview a split below or to its right for a custom fork, handoff, checkpoint or new terminal.
+- Desk replaces Tetris for F4, Tree navigation, popups and saved views. Show available terminal output while the fitted stream starts and refresh cached screens sooner.
+- Restore Cube to the view switcher and Desk header. Desk stays the default.
+- Allow a private instance to explicitly select full access for Claude-based pane launches, including forks and resumes. Existing installations retain their own permission settings.
+
 ## 0.2.0-beta.75
 
 - Select a pinned agent identity and a local Claude or Codex launcher before starting a new pane or handoff. Recheck the selected files before use.

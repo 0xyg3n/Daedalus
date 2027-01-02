@@ -55,6 +55,7 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
     Split,
+    Right,
     Window,
 }
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -357,7 +358,11 @@ impl Terminals {
         launch: &LaunchPlan,
         placement: Placement,
     ) -> Result<Receipt> {
-        self.spawn_at(parent, launch, placement, "below")
+        let (placement, direction) = match placement {
+            Placement::Right => (Placement::Split, "right"),
+            other => (other, "below"),
+        };
+        self.spawn_at(parent, launch, placement, direction)
     }
     pub fn spawn_at(
         &self,
@@ -372,6 +377,19 @@ impl Terminals {
         validate_launch(launch)?;
         let actual = self.verify(parent)?;
         let id = identity(&actual)?;
+        if id.backend != Backend::Native
+            && ["workspace_id", "tab_id", "window_id"].iter().any(|key| {
+                parent
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty() && actual[*key] != v)
+            })
+        {
+            return Err(
+                "The destination moved to a different workspace or tab. Refresh and choose again."
+                    .into(),
+            );
+        }
         if id.backend == Backend::Native {
             let workspace = field(&actual, "workspace_id").unwrap_or("local");
             let pane = super::native::start(
@@ -1020,11 +1038,22 @@ esac
             cwd: dir.clone(),
             operation: crate::core::checkpoints::Operation::Handoff,
         };
+        let mut moved = parent.clone();
+        moved["tab_id"] = json!("changed");
+        assert!(adapter.spawn(&moved, &launch, Placement::Right).is_err());
+        assert!(
+            !fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .contains("pane split")
+        );
         for direction in ["below", "above", "left", "right"] {
             fs::write(dir.join("calls"), "").unwrap();
-            let receipt = adapter
-                .spawn_at(&parent, &launch, Placement::Split, direction)
-                .unwrap();
+            let receipt = if direction == "right" {
+                adapter.spawn(&parent, &launch, Placement::Right)
+            } else {
+                adapter.spawn_at(&parent, &launch, Placement::Split, direction)
+            }
+            .unwrap();
             assert_eq!(receipt.state, ReceiptState::Accepted);
             assert_eq!(receipt.terminal.as_ref().unwrap()["terminal_id"], "new");
             let calls = fs::read_to_string(dir.join("calls")).unwrap();

@@ -37,7 +37,7 @@ red and the expanded label reads **blocked**.
 - Click **+** immediately below the last workspace number to open a shell in the server user’s home directory. Herdr starts the shell directly and Desk keeps that shell. Press **n** for folder, backend and tool choices.
 - The **+** after the tabs adds a Herdr tab or tmux window to the selected workspace. Enter a name, choose a shell or tool, then confirm. Native terminals use their existing split and workspace actions.
 - **Up/Down** switches workspaces and **Left/Right** switches tabs while browsing. Right-click a workspace, tab or pane for its actions.
-- **F10** returns to Desk. Click **Tree** for the full inventory. **[** and **]** switch between Desk and Tree. **F4** opens Tetris, **W** opens Wall and **Alt+C** opens Cube. Launch with `daedalus tui --restore-view` to open the saved layout directly.
+- **F10** returns to Desk. Click **Tree** for the full inventory. **[** and **]** cycle through Tree, Desk and Cube. **F4** opens a Tree selection in Desk, **W** opens Wall and **Alt+C** opens Cube. Launch with `daedalus tui --restore-view` to open the saved layout directly.
 
 Desk fits each visible local Herdr pane to the space inside its borders, including
 panes you have never clicked. Moving a divider, resizing the window or expanding
@@ -196,7 +196,6 @@ remain available.
 | Tree | The full inventory |
 | Wall | Fleet overview, workspace badges and a selected terminal inspector |
 | Cube | One workspace per cube; rotate previews or type on the front face |
-| Tetris | Editable fitted panes, with optional comparison of two workspaces |
 
 Workspace rows and terminal cards identify Codex, Claude, Grok, Hermes, Cursor,
 Pi and OpenCode with their bundled app logos. Logos occupy their own header slot;
@@ -213,7 +212,7 @@ Terminal uses the text fallback. No font pack or runtime image converter is need
 | `N` | New shell pane in the selected project |
 | `Ctrl+]` then `N` | New pane while attached |
 | `F1` | Search keyboard shortcuts |
-| `[` `]` | Switch between Desk and Tree |
+| `[` `]` | Cycle through Tree, Desk and Cube |
 | `F11`, `z` while browsing | Toggle fullscreen and return to the same layout |
 | `/` | Search |
 | `o` | Switch between latest-activity and layout order |
@@ -666,21 +665,19 @@ Native command argument/model ID byte limits are editable in Configuration setti
 
 Native identity metadata settings also govern Linux OpenCode child/server discovery and hook-binding lookup for reconnect and Telegram. Limit errors name the saved setting to review. Direct discovery and reconnect share their allowance, and an exhausted scan never selects a partial match.
 
-## Tetris and Herdr popup
+## Desk and Herdr popup
 
-Open Tetris with **F4**. In Tree, **Ctrl+Enter** or double-click also opens the
-selected workspace, tab or terminal. Groups reopen their last selected live pane
-when available. **Esc** detaches first and returns to Tree. **PageUp/PageDown**
-changes tabs and the arrow keys select panes.
+In Tree, **F4**, **Ctrl+Enter** or a double-click opens the selected workspace,
+tab or pane in Desk. Groups reopen their last selected live pane when available.
+**Esc** returns to Tree after detaching or clearing search.
 
-Tetris fits panes to Herdr's native split layout. Titles show exact pane IDs
-and distinct colors, and numbered workspace and pane badges show activity.
-Click a badge to navigate and hover for details. Drag a divider to resize its
-neighbors or drag a title to swap positions within the view. **Fit / reset
-Tetris panes** restores the backend layout or fits all panes. **Swap real
-Herdr panes** changes the underlying Herdr tab and verifies the resulting
-geometry. Tetris adopts observed native changes and retains local edits while
-the backend layout is unchanged.
+Desk reuses the last fitted screen on a workspace switch when its identity,
+access and dimensions still match. Hidden panes release their preview clients.
+A first visit needs an authorized read. While a fitted stream is starting,
+Desk shows available output. tmux and remote terminals use captures.
+
+**Swap real Herdr panes** changes the underlying Herdr tab and verifies the
+resulting geometry. Desk follows the observed layout.
 
 Click a pane or press **a** to attach. The mouse wheel scrolls that terminal.
 **F11** fills the screen with the selected pane and
@@ -688,19 +685,30 @@ returns to its exact arrangement. Fullscreen preserves the input stream and
 mode. On Unix, **Open in native client** opens a separate viewer. **F11** or
 **Ctrl+] then D** closes the viewer and returns to Daedalus.
 
-The [context menu](#context-menu) can split Tetris into two workspaces, side by
-side or stacked. Click a half and a workspace badge to change that half. Drag
-the middle divider or use the menu to balance, rotate, swap or close the
-comparison. Save and reopen arrangements from either context menu. In Options,
-**Theme colors** cycles Midnight, Charcoal, Ocean, Forest and Violet.
-
 The control bar shows clickable shortcuts for the current view. Hover a
 shortcut for its explanation. **F1** opens the full shortcut search and **?**
 outside pane input hides the bar. Click **Show controls** to restore it.
 
+### Place a new pane
+
+Choose **Fork ↓** in Desk or **Quick fork** from the pane menu, Session category or full terminal menu to
+review a fork below that agent in the same Herdr tab or tmux window. Quick
+fork keeps the source profile and uses its matching pinned identity when
+available. Review the identity and location before confirming. The source
+keeps running. Native terminals use automatic tiling within the workspace.
+
+For a different destination, choose **Fork this agent**. New panes, handoffs
+and checkpoints use the same location picker. **Here** marks the clicked pane.
+Select a row or click a pane on the tab diagram. **Below** and **Right**
+move the green **+ NEW** area. Use **↑/↓** to select a pane, **←/→** to
+change placement, then **Review** or **Enter** to continue. **Esc** cancels.
+A tmux fork can also open a new window. Viewer placement excludes the source
+and uses the supported fixed placement. Without complete tab geometry the
+diagram shows just the selected split or reports that layout is unavailable.
+
 **F5** or **Ctrl+] then S** saves a quick private checkpoint. Use **Save
 checkpoint & open new pane** to save first, then review a fork, resume or
-handoff. **Open saved checkpoint here** creates a pane below the selected one.
+handoff. **Open saved checkpoint here** starts with the selected pane as the destination.
 Cancelling the launch keeps the checkpoint. Resume and fork require a saved
 native session ID. Context-only checkpoints support handoff.
 
@@ -723,6 +731,14 @@ native profile directories. Use a distinct directory per route. Matching
 profiles keep a fork on that launcher. A launcher receives native arguments
 and handles its own provider routing. Keep credentials out of these files.
 
+To explicitly opt in to unrestricted Claude-based pane launches, put
+`{"claude":"full"}` in the private instance file `launch-permissions.json`
+(mode 0600 on Linux). This includes fresh agents, native forks, resumes and
+handoffs to Claude. The review shows `--dangerously-skip-permissions`.
+This allows tool execution and file edits without approval. Use only in a
+trusted environment. Removing the file restores the normal permission choices
+for future launches. Other harnesses and running sessions are unaffected.
+
 An optional `identity-pins.json` maps short names to objects containing
 `display_name`, the absolute instruction file `path` and its `sha256`.
 Choose the identity before confirming a new agent, fork or handoff. Claude
@@ -736,7 +752,7 @@ agent or harness profile information and the launch model. A Codex model
 marked **(default)** comes from the profile configuration. It may differ
 from a model selected during the session. Custom pane names stay intact.
 
-`daedalus popup` starts in Tetris and selects the invoking Herdr pane when
+`daedalus popup` starts in Desk and selects the invoking Herdr pane when
 discovery resolves it. **F12** closes the popup. Preview and install the
 shortcut with:
 
@@ -791,20 +807,10 @@ targets the selected terminal. Reopen the menu if that terminal changes.
 | Choose a linked view | Selects which linked tmux session to use for a shared terminal. |
 | Project · Git review | Inspects working and staged diffs, stages paths, and reviews local commits or worktrees. Also available with F6. |
 | Agent orchestration | Builds a plan with exact agent destinations, dependencies and a parallel limit. Also available with F7. |
-| Swap with focused pane | Exchanges two positions in the Daedalus presentation for the same tab. |
 | Swap real Herdr panes | Exchanges two panes in the actual Herdr tab after rechecking their identities. |
-| Split workspaces side by side | Shows two workspaces across a vertical divider. |
-| Split workspaces above / below | Shows two workspaces across a horizontal divider. |
-| Rotate workspace split | Changes between side-by-side and stacked comparison. |
-| Swap workspace halves | Exchanges the positions of the two compared workspaces. |
-| Single workspace | Closes the comparison and keeps the saved arrangement of each workspace. |
-| Fit / reset Tetris panes | Fits every pane using the native tab layout when available. |
-| Open Tetris | Opens the fitted workspace view. Also available with F4. |
+| Open Desk | Opens the fitted workspace view. Also available with F4. |
 | Reveal in Tree | Finds the selected pane in the workspace hierarchy. |
-| Equal workspace halves | Gives the two compared workspaces equal space. |
-| More space for this workspace | Increases the clicked workspace's share by ten percentage points within the allowed range. |
-| Less space for this workspace | Decreases the clicked workspace's share by ten percentage points within the allowed range. |
-| Save current layout… | Saves pane positions, comparison settings and view preferences under a name. |
+| Save current layout… | Saves the layout and view preferences under a name. |
 | Open saved layout… | Restores a named arrangement. |
 | Organize project | Opens workspace or tab organization commands for supported backends. |
 | Rename terminal | Gives the selected pane a recognizable label. |
@@ -826,11 +832,13 @@ targets the selected terminal. Reopen the menu if that terminal changes.
 ![Workspace actions in Tree](../assets/screenshots/beta62/workspace-actions.png)
 
 Actions shared with the pane menu use the selected branch or its captured
-pane. The table lists branch-specific actions.
+pane. When that pane is an agent, the Session category shows its pane ID
+next to Quick fork, Fork this agent and Switch harness. The table lists
+branch-specific actions.
 
 | Action | What it does |
 | --- | --- |
-| Open this branch in Tetris | Fits the selected workspace or tab to the screen. |
+| Open this branch in Desk | Fits the selected workspace or tab to the screen. |
 | Reveal in Tree | Selects the branch in the workspace hierarchy. |
 | Expand / collapse branch | Shows or hides the selected branch. |
 | Expand all descendants | Opens the branch and each nested group. |
@@ -838,7 +846,6 @@ pane. The table lists branch-specific actions.
 | New shell here | Creates a shell beside the branch's captured pane. |
 | New shell or AI tool… | Chooses an installed tool and reviews a new pane in the branch. |
 | Manage workspace / tab… | Opens the branch's rename and organization controls. |
-| Compare workspaces side by side / above / below | Opens the branch beside or above another workspace. |
 
 Gray rows show why the action is unavailable. Availability depends on the
 backend, the selected pane, and the current layout.

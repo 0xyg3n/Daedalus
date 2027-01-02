@@ -27,11 +27,13 @@ pub struct Pin {
 }
 #[derive(Default, Clone, Debug)]
 pub struct Catalog {
+    pub claude_full: bool,
     pub presets: Vec<Preset>,
     pub pins: BTreeMap<String, Pin>,
 }
 #[derive(Default, Clone, Debug)]
 pub struct Choice {
+    pub claude_full: bool,
     pub preset: Option<Preset>,
     pub identity: Option<(String, Pin)>,
 }
@@ -102,18 +104,41 @@ impl Catalog {
         }) {
             return Err("Invalid identity pin".into());
         }
-        Ok(Self { presets, pins })
+        let claude_full = match read(&directory.join("launch-permissions.json"))? {
+            None => false,
+            Some(bytes) => {
+                let setting: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| "Invalid launch-permissions.json")?;
+                if setting != serde_json::json!({"claude":"full"}) {
+                    return Err("Unsupported launch-permissions.json setting".into());
+                }
+                true
+            }
+        };
+        Ok(Self {
+            presets,
+            pins,
+            claude_full,
+        })
     }
 }
 impl Choice {
     pub fn active(&self) -> bool {
-        self.preset.is_some() || self.identity.is_some()
+        self.claude_full || self.preset.is_some() || self.identity.is_some()
     }
     pub fn apply(&self, directory: &Path, harness: &str, launch: &mut LaunchPlan) -> Result<()> {
         if !self.active() {
             return Ok(());
         }
         let current = Catalog::load(directory)?;
+        if self.claude_full {
+            if harness != "claude" || !current.claude_full {
+                return Err("Claude permissions changed. Review the launch again.".into());
+            }
+            super::permissions::apply("claude@full", &mut launch.args)?;
+            // Handoffs can have a positional prompt. Put the permission switch first.
+            launch.args.rotate_right(1);
+        }
         if let Some(preset) = &self.preset {
             if preset.harness != harness || !current.presets.contains(preset) {
                 return Err("Launch profile changed. Choose it again.".into());
@@ -166,6 +191,63 @@ mod tests {
     use crate::core::checkpoints::Operation;
     use std::{fs, os::unix::fs::PermissionsExt};
     #[test]
+    fn claude_permission_override_is_private_explicit_and_checked_again_before_spawn() {
+        let d = std::env::temp_dir().join(format!("daedalus-permission-{}", std::process::id()));
+        fs::create_dir(&d).unwrap();
+        let file = d.join("launch-permissions.json");
+        assert!(!Catalog::load(&d).unwrap().claude_full);
+        fs::write(&file, br#"{"claude":"full"}"#).unwrap();
+        let choice = Choice {
+            claude_full: Catalog::load(&d).unwrap().claude_full,
+            ..Default::default()
+        };
+        let mut launch = LaunchPlan {
+            operation: Operation::NativeFork,
+            binary: d.join("claude"),
+            cwd: d.clone(),
+            args: [
+                "--permission-mode",
+                "auto",
+                "--model",
+                "deepseek",
+                "--resume",
+                "sid",
+                "--fork-session",
+                "--permission-mode=auto",
+                "--dangerously-skip-permissions",
+            ]
+            .map(String::from)
+            .to_vec(),
+            environment: BTreeMap::from([
+                ("HOME".into(), d.display().to_string()),
+                ("PATH".into(), "/bin".into()),
+            ]),
+        };
+        choice.apply(&d, "claude", &mut launch).unwrap();
+        assert_eq!(
+            launch.args,
+            [
+                "--dangerously-skip-permissions",
+                "--model",
+                "deepseek",
+                "--resume",
+                "sid",
+                "--fork-session"
+            ]
+        );
+        launch.operation = Operation::Handoff;
+        launch.args = vec!["Read the handoff".into()];
+        choice.apply(&d, "claude", &mut launch).unwrap();
+        assert_eq!(
+            launch.args,
+            ["--dangerously-skip-permissions", "Read the handoff"]
+        );
+        assert!(choice.apply(&d, "codex", &mut launch).is_err());
+        fs::remove_file(file).unwrap();
+        assert!(choice.apply(&d, "claude", &mut launch).is_err());
+        fs::remove_dir(d).unwrap();
+    }
+    #[test]
     fn private_launcher_and_prompt_recheck_hashes_and_keep_arguments_separate() {
         let d = std::env::temp_dir().join(format!("daedalus-preset-{}", std::process::id()));
         fs::create_dir(&d).unwrap();
@@ -181,6 +263,7 @@ mod tests {
         let mut choice = Choice {
             preset: catalog.presets.pop(),
             identity: catalog.pins.pop_first(),
+            ..Default::default()
         };
         let mut launch = LaunchPlan {
             operation: Operation::NativeFork,

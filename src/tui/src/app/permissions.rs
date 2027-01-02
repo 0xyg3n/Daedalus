@@ -58,6 +58,7 @@ pub fn apply(selection: &str, args: &mut Vec<String>) -> Result<(), String> {
             arg.as_str(),
             "--dangerously-bypass-approvals-and-sandbox"
                 | "--dangerously-skip-permissions"
+                | "--allow-dangerously-skip-permissions"
                 | "--approve-for-me"
                 | "--full-auto"
         ) || ["--sandbox=", "--ask-for-approval=", "--permission-mode="]
