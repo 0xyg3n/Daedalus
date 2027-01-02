@@ -164,8 +164,12 @@ pub fn title(pane: &Value, hostname: &str) -> String {
         }
         return fields.join(" · ");
     }
-    if !label.is_empty() {
+    let id = s(pane, "pane_id");
+    if !label.is_empty() && label != id {
         label
+            .strip_prefix(&format!("{id} · "))
+            .unwrap_or(&label)
+            .to_owned()
     } else if !explicit.is_empty() {
         explicit
     } else {

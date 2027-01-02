@@ -235,6 +235,12 @@ impl Node {
                         && !field.value.starts_with("not reported")
                 }))
     }
+    pub fn conversation_id(&self) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|f| f.key == "Agent session" && f.tone == "id" && !f.value.trim().is_empty())
+            .map(|f| f.value.as_str())
+    }
     pub fn terminal_identity_key(&self) -> &str {
         if self.terminal_key.is_empty() {
             &self.id

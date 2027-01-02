@@ -71,6 +71,7 @@ reviewed in the TUI. Workers never replay uncertain sends after restarting.
 | `terminal-native` | Native terminal `start`, `list`, `capture`, `input`, `resize`, `rename`, `close`, `attach`, `stream` |
 | `config` | `init`, `import`, `import-instance`, `validate`, `show`, `set` |
 | `agent` | `capabilities`, `call` with one bounded JSON request on stdin; see [agent tools](AGENT_TOOLS.md) |
+| `armonia names [--apply]` | Preview or apply the configured Herdr pane label format |
 | `inventory --json` | List native, tmux and Herdr terminals, plus read-only external shell observations |
 | `workspace-usage --config-dir ABS --json` | Read existing Herdr selection aggregates for current terminal identities |
 | `terminal` | `list`, `capture`, `send`, `interrupt`, `close`, `focus`, `attach`, `rename`, `launch`, `wait`, `command`, `keys`, `control` |

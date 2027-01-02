@@ -934,6 +934,27 @@ mod tests {
     }
 
     #[test]
+    fn desk_header_keeps_the_exact_pane_id_when_the_title_is_compacted() {
+        let mut ui = fixture();
+        let pane = &mut ui.snapshot.tree[2];
+        pane.parts = vec![("w7:p19".into(), "id".into())];
+        pane.tile.as_mut().unwrap().title = "reviewer · claude".into();
+        let mut terminal = Terminal::new(TestBackend::new(110, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(frame, frame.area(), &mut ui);
+            })
+            .unwrap();
+        let cells = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert_eq!(cells.matches("w7:p19").count(), 1);
+    }
+    #[test]
     fn desk_signals_cover_hidden_tabs_and_expire() {
         let mut ui = fixture();
         let pages = Pages::new(&ui);

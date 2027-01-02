@@ -601,14 +601,14 @@ Desk shows status circles independently of the most recently selected terminal.
 The contextual footer shows each primary action once, with Type and Watch
 shortcuts taken from the terminal action registry. F2 opens the remaining actions.
 
-Workspace views label
+Desk includes the unique pane ID in the title of each split. Workspace views label
 the observed agent conversation as **SID:**, independently of terminal, window
 or pane IDs. Cards and outlines fit the available width; the selected terminal's
 status and identity hover text retain the full reported value where space permits.
 Details retains the observed value and explains missing evidence. Compact views
 show SID labels only when a conversation ID is known; they do not repeat missing-ID
-warnings. Current transport metadata takes precedence over verified hooks and
-explicit foreground launch selectors. Windows executable names and paths use the
+warnings. When verified process metadata and a reported session conflict, Daedalus
+withholds the conflicting ID. A fork's parent ID cannot serve as its child ID. Windows executable names and paths use the
 same harness identity matching as Linux. Native daemons report only the parsed
 launch ID, never the full arguments; older daemons remain compatible.
 IDs are never inferred from terminal output, titles or terminal generations.
@@ -712,7 +712,13 @@ handoff. **Open saved checkpoint here** starts with the selected pane as the des
 Cancelling the launch keeps the checkpoint. Resume and fork require a saved
 native session ID. Context-only checkpoints support handoff.
 
-**Fork this agent** finds the session automatically. Linux can identify Codex
+**Fork this agent** finds the session automatically. Review shows the source
+session ID separately from the destination pane. If the selection changes,
+refresh the pane before trying again. A new Herdr pane can appear before its
+shell has finished starting. Daedalus waits briefly for the original shell,
+then sends the command once. Inspect the named pane if delivery is uncertain.
+
+Linux can identify Codex
 by the writable rollout file open in the foreground process and Claude by its
 private registration for the current PID, start time and project directory.
 If verification fails, choose **Check again for this session** or hand off
@@ -729,7 +735,13 @@ an array of objects with `name`, `harness`, an absolute executable script
 path in `program`, its `sha256`, and an optional `history` array of absolute
 native profile directories. Use a distinct directory per route. Matching
 profiles keep a fork on that launcher. A launcher receives native arguments
-and handles its own provider routing. Keep credentials out of these files.
+and handles its own provider routing. For live Claude forks, a matched launcher
+receives the observed model in `DAEDALUS_FORK_MODEL` when available.
+The launch model is used when no verified status observation is available.
+The launcher must load its own provider credentials. Without a launcher, a
+detected custom Claude endpoint must match the configured gateway. Daedalus
+does not copy authentication tokens from the parent process. Keep credentials
+out of these files.
 
 To explicitly opt in to unrestricted Claude-based pane launches, put
 `{"claude":"full"}` in the private instance file `launch-permissions.json`
@@ -747,8 +759,27 @@ model instructions. Choose **Harness default** to omit this override.
 Daedalus rechecks both pins before launch. The profile files belong to the
 current user and should have mode 0600 on Linux. Launchers need mode 0700.
 
+On Linux a Claude status line can publish the selected model by atomically
+writing a private file `daedalus-models/<pid>.json` under the Claude profile.
+Use mode 0600 and supply the numeric `pid`, string `procStart` in Linux clock
+ticks, `sessionId` and `model`. Daedalus checks the live process and its
+Claude registration before accepting the model. The file cannot supply
+a session ID for a fork.
+
+Desk shows the Herdr pane ID independently of conversation ID settings.
+To manage the Herdr labels themselves, create a private `armonia-names.json`
+in the instance directory, for example
+`{"version":1,"enabled":true,"sessions":["example"],"manage_existing":true}`.
+Preview with `daedalus armonia names --config-dir ABS` and add `--apply`
+to update changed labels. Each invocation runs once. Schedule it to keep
+labels current. The format is **pane ID · identity or profile · harness · model**.
+A custom name occupies the identity field. Use `preserve_panes` or
+`excluded_panes` arrays of pane IDs to skip specific panes and `model_names`
+to map model IDs to display names. Existing unmanaged titles are skipped
+unless `manage_existing` is true. Tabs are left alone.
+
 For generated pane labels that have missing fields, Desk uses available
-agent or harness profile information and the launch model. A Codex model
+agent or harness profile information and the observed model. A Codex model
 marked **(default)** comes from the profile configuration. It may differ
 from a model selected during the session. Custom pane names stay intact.
 

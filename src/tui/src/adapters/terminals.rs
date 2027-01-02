@@ -297,6 +297,14 @@ impl Terminals {
     /// Caller revalidates immediately before a mutation. Linked tmux views must
     /// agree on the same terminal generation; a session hint selects the view.
     pub fn verify(&self, saved: &Value) -> Result<Value> {
+        self.verify_pane(saved, true)
+    }
+    /// For callers which query process-info separately. A pane generation
+    /// check does not need to discover the shell PID as well.
+    pub(crate) fn verify_generation(&self, saved: &Value) -> Result<Value> {
+        self.verify_pane(saved, false)
+    }
+    fn verify_pane(&self, saved: &Value, include_shell: bool) -> Result<Value> {
         if super::pane_observations::conflicted(saved) {
             return Err(super::pane_observations::WARNING.into());
         }
@@ -324,7 +332,8 @@ impl Terminals {
                 normalize_agent(&mut pane);
                 // Herdr reports the pane's shell PID only through process-info;
                 // process ancestry checks need it like tmux's pane_pid.
-                if pane.get("pid").is_none()
+                if include_shell
+                    && pane.get("pid").is_none()
                     && let Ok(info) = self.herdr_result(
                         &expected.endpoint,
                         &["pane", "process-info", "--pane", &expected.pane],
