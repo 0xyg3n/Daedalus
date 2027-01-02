@@ -733,21 +733,38 @@ fn cycle_category(menu: &mut Menu, forward: bool) {
     category(menu, groups[next].clone());
 }
 fn filtered(menu: &Menu) -> Vec<usize> {
-    let query = menu.query.to_lowercase();
-    menu.actions
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| {
-            (query.is_empty() && (menu.category.is_empty() || menu.category == a.group)
-                || !query.is_empty())
-                && query.split_whitespace().all(|q| {
-                    format!("{} {} {} {}", a.label, a.note, a.group, a.key)
-                        .to_lowercase()
-                        .contains(q)
-                })
-        })
-        .map(|(i, _)| i)
-        .collect()
+    let query = menu.query.trim().to_lowercase();
+    if query.is_empty() {
+        return menu
+            .actions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                (menu.category.is_empty() || menu.category == a.group || !menu.query.is_empty())
+                    .then_some(i)
+            })
+            .collect();
+    }
+    // A description can mention a different command. Prefer the actual label.
+    let mut ranked: [Vec<usize>; 4] = Default::default();
+    for (i, a) in menu.actions.iter().enumerate() {
+        let label = a.label.trim_end_matches('…').to_lowercase();
+        let rank = if label == query {
+            0
+        } else if label.starts_with(&query) {
+            1
+        } else if query.split_whitespace().all(|word| label.contains(word)) {
+            2
+        } else {
+            let all = format!("{label} {} {} {}", a.note, a.group, a.key).to_lowercase();
+            if !query.split_whitespace().all(|word| all.contains(word)) {
+                continue;
+            }
+            3
+        };
+        ranked[rank].push(i);
+    }
+    ranked.into_iter().flatten().collect()
 }
 pub fn draw(f: &mut Frame, area: Rect, ui: &mut Ui) {
     let Some(mut menu) = ui.context.take() else {
@@ -1642,6 +1659,22 @@ mod tests {
         assert!(matches!(activate(&mut ui), Step::Continue));
         assert!(ui.status_error && ui.status.contains("clicked pane changed"));
     }
+    #[test]
+    fn exact_menu_labels_beat_mentions_in_descriptions_and_group_names() {
+        let mut ui = fixture();
+        for (text, action) in [
+            ("New pane", "terminal.new"),
+            ("Fork this agent", "terminal.fork"),
+            ("Switch harness", "terminal.handoff"),
+            ("Copy selected text", "copy"),
+        ] {
+            open_b(&mut ui);
+            query(&mut ui, text);
+            let menu = ui.context.as_ref().unwrap();
+            assert_eq!(menu.actions[filtered(menu)[0]].id, action);
+        }
+    }
+
     #[test]
     fn searching_invalidates_old_mouse_targets_and_full_menu_preserves_exact_target() {
         let mut ui = fixture();

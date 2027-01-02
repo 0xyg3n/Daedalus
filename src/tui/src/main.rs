@@ -159,7 +159,7 @@ fn main() -> io::Result<()> {
         _ => args.first().map(String::as_str),
     };
     if matches!(command, Some("pane" | "api")) {
-        let binary = daedalus_tui::adapters::terminals::Terminals::default().herdr;
+        let binary = daedalus_tui::adapters::terminals::default_herdr_binary();
         if binary.canonicalize().ok().as_ref() == Some(&std::env::current_exe()?) {
             return Err(io::Error::other("Herdr binary points back to Daedalus"));
         }
