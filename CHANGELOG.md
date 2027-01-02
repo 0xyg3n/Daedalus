@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-beta.74
+
+- Keep Desk and expanded-pane highlights on the selected text as it scrolls. A completed selection keeps the original text for subsequent copies.
+- Extend a drag with the mouse wheel and copy across screen boundaries, including lines that have scrolled out of view.
+
 ## 0.2.0-beta.73
 
 - Keep recent Desk panes visible while switching workspaces or tabs. Wait briefly for Herdr applications to repaint at the fitted size.

@@ -484,6 +484,16 @@ release. Double-click a word or path to select and copy it. The same copy
 gestures work in the expanded pane. Use Shift+drag if the application has
 captured the mouse and your terminal passes the gesture through.
 
+Keep the left button down and scroll to extend a selection. Release to copy.
+After release, the highlight follows the selected rows. It disappears when
+they leave the screen and can reappear when you scroll back. Copy uses the
+original text even if the application has since changed the displayed rows.
+
+Herdr streams omit the history position. Desk matches overlapping lines
+between frames. If a jump skips all intervening lines during a drag, Desk
+can cancel the selection to avoid copying unrelated text. A width change
+or switching away from the pane can also clear the highlight.
+
 Clipboard copy refuses text above its saved limit and shows the reason instead of
 copying a shortened selection. Soft-wrapped terminal rows copy as one line,
 including spaces at the wrap; explicit line breaks remain. Selecting either half
